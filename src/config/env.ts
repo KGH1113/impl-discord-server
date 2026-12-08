@@ -19,6 +19,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const token = required("ARLO_RELAY_TOKEN");
   const ownerToken = env.ARLO_OWNER_TOKEN?.trim();
+  const pickleWorkerDigest = env.PICKLE_WORKER_SHA256?.trim() || undefined;
+  if (pickleWorkerDigest && !/^[a-f0-9]{64}$/.test(pickleWorkerDigest)) {
+    throw new Error("Invalid PICKLE_WORKER_SHA256");
+  }
   if (token.length < 32 || (ownerToken && (ownerToken.length < 32 || ownerToken === token))) {
     throw new Error("Use distinct, randomly generated worker and owner tokens (32+ characters)");
   }
@@ -50,7 +54,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error("Use distinct signing secrets for activity and release webhooks");
   }
   return {
-    token, ownerToken, discord, port, host: env.HOST ?? "127.0.0.1", databasePath, githubReleases, githubActivity
+    token, ownerToken, pickleWorkerDigest, discord, port, host: env.HOST ?? "127.0.0.1", databasePath, githubReleases, githubActivity
   };
 }
 export type Config = ReturnType<typeof loadConfig>;

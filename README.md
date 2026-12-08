@@ -5,11 +5,13 @@ IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기
 ## 질문 하나가 처리되는 과정
 
 1. Discord Gateway에서 지정한 채널의 봇 멘션 또는 도움 포럼의 새 게시물을 받는다. 질문은 SQLite에 기록한다. 사용자당 5분에 3건을 접수한다.
-2. Pickle 작업자가 HTTPS로 `GET /pending`을 조회한다. 가져가기만 한 질문은 대기열에 남는다. 기본 조회 크기는 3건이며, 같은 서버에서 동시에 게시할 수 있는 답변도 3건이다.
+2. Pickle 작업자가 5분마다 `GET /pending`을 조회한다. 작업자는 질문을 처리하기 직전에 `POST /processing`으로 맡는다. 동시에 최대 3건을 맡을 수 있고, 작업자가 응답하기 전에 중단되면 10분 뒤 다른 실행이 이어받는다.
 3. 작업자가 `POST /reply`로 답변하면 봇이 원래 메시지에 답글을 게시한다. 성공 응답의 `message_url`은 Discord가 반환한 메시지 ID에서 만든다.
 4. 작업자가 Pickle 개인 대화에 요약과 링크를 보낸 뒤 `POST /ack`로 기록한다. 재시작 시에는 `GET /unreported`에서 미보고 건을 가져온다. **폴링할 때는 대기 질문과 미보고 건을 모두 확인한다.** Discord 게시와 Pickle 알림은 서로 다른 작업이다. 같은 접수 번호로 알림을 중복 제거하고, 수신 사실을 실제로 확인한 뒤 승인해야 한다.
 
 ## HTTP 계약
+
+디스코드 원문에는 👀 접수, ⏳ 답변 작성 중, ✅ 답변 게시, 🙋 운영자 호출, 🔄 게시 재시도를 표시한다. 봇에는 질문 채널의 **반응 추가**와 **메시지 기록 읽기** 권한이 필요하다. 운영용 Pickle 작업 지침은 [pickle-worker.md](docs/pickle-worker.md)에 있다. 독립적으로 발급한 작업자 키의 SHA-256을 홈서버의 `PICKLE_WORKER_SHA256`에 설정한다. 키를 폐기할 때는 이 값을 제거하고 컨테이너를 다시 생성한다.
 
 HTTP 조립은 `src/app.ts`, 실행·종료 처리는 `src/index.ts`, 환경 설정은 `src/config/env.ts`에 있다. 기능별 라우트와 서비스는 `src/modules`에, Discord Gateway 연동은 `src/integrations/discord`에 둔다.
 
@@ -21,6 +23,7 @@ HTTP 조립은 `src/app.ts`, 실행·종료 처리는 `src/index.ts`, 환경 설
 |---|---|---|
 | `GET /health`, `GET /ready` | 공개 | 프로세스 상태와 봇 연결 상태. 준비되지 않으면 `/ready`가 503을 반환한다. |
 | `GET /pending?limit=3` | 작업자 | `requests[]`에 접수 번호, 질문, 작성자 ID, 원래 채널 또는 스레드 ID를 반환한다. |
+| `POST /processing` | 작업자 | `{"request_id":"<Discord 메시지 ID>"}`로 질문 처리를 시작한다. 이미 처리 중이거나 답변이 게시된 경우 409를 반환한다. |
 | `POST /reply` | 작업자 | `{"request_id":"<Discord 메시지 ID>","answer":"답변","escalate":false}` → `{"message_url":"…"}`. 답변은 최대 2,000자다. `escalate:true`이면 지정된 운영자 한 명만 호출한다. |
 | `GET /unreported?limit=20` | 작업자 | `receipts[]`에서 답변, 질문, Discord 게시 링크를 복구한다. |
 | `POST /ack` | 작업자 | `{"request_id":"<Discord 메시지 ID>"}`. 이미 기록한 승인을 반복할 수 있다. |

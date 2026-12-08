@@ -64,7 +64,9 @@ test("escalation can only ping the configured owner and retains the entire answe
 });
 
 test("a lost Discord response is reconciled from the original channel without a second send", async () => {
-  const relay = createDiscord(config, { enqueue() { return "queued"; } });
+  const relay = createDiscord(config, {
+    enqueue() { return "queued"; }, nextReactions() { return []; }, markReaction() {}, deferReaction() {},
+  });
   const { client } = relay;
   const request = { requestId: question.messageId, channelId: general.id, answer: "Pong", reconcileOnly: false };
   const posted = {

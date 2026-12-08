@@ -8,6 +8,7 @@ import { createRelayAccess, RELAY_BODY_LIMIT, WEBHOOK_BODY_LIMIT } from "./plugi
 type Dependencies = {
   token: string;
   ownerToken?: string;
+  pickleWorkerDigest?: string;
   testAccess?: (request: Request) => Promise<Response>;
   queue: Parameters<typeof supportRoute>[0];
   ready(): boolean;
@@ -26,7 +27,7 @@ export function createApp(deps: Dependencies, releasesApp?: WebhookApp, activity
     strictPath: true,
     serve: { maxRequestBodySize: webhooks.size ? WEBHOOK_BODY_LIMIT : RELAY_BODY_LIMIT, idleTimeout: 60 }
   })
-    .use(createRelayAccess(deps.token, deps.ownerToken, new Set(webhooks.keys()), deps.testAccess))
+    .use(createRelayAccess(deps.token, deps.ownerToken, new Set(webhooks.keys()), deps.testAccess, deps.pickleWorkerDigest))
     .onError(({ code, error, set }) => {
       if (error instanceof HttpError) {
         set.status = error.status;

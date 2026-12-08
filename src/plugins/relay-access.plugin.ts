@@ -3,7 +3,7 @@ import { Elysia } from "elysia";
 
 export const RELAY_BODY_LIMIT = 24_576;
 export const WEBHOOK_BODY_LIMIT = 4 * 1024 * 1024;
-const protectedPaths = new Set(["/announce", "/pending", "/reply", "/unreported", "/ack", "/search"]);
+const protectedPaths = new Set(["/announce", "/pending", "/processing", "/reply", "/unreported", "/ack", "/search"]);
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 // Bun enforces the global transport limit. When sharing a server with the
@@ -30,9 +30,13 @@ async function relayBodyTooLarge(request: Request) {
 }
 
 export function createRelayAccess(token: string, ownerToken: string | undefined, webhookPaths: ReadonlySet<string>,
-  testAccess?: (request: Request) => Promise<Response>) {
+  testAccess?: (request: Request) => Promise<Response>, pickleWorkerDigest?: string) {
   const worker = digest(token);
+  const pickleWorker = pickleWorkerDigest ? Buffer.from(pickleWorkerDigest, "hex") : undefined;
   const owner = ownerToken ? digest(ownerToken) : undefined;
+  if (pickleWorker && owner && timingSafeEqual(pickleWorker, owner)) {
+    throw new Error("Pickle worker and owner credentials must be distinct");
+  }
   const recent = new Map<string, number[]>();
   function allow(key: string, maximum: number) {
     const now = Date.now();
@@ -65,7 +69,8 @@ export function createRelayAccess(token: string, ownerToken: string | undefined,
     }
     const credential = supplied ? digest(supplied) : undefined;
     const isOwner = !!(owner && credential && timingSafeEqual(owner, credential));
-    const isWorker = !!(credential && timingSafeEqual(worker, credential));
+    const isWorker = !!(credential && (timingSafeEqual(worker, credential) ||
+      (pickleWorker && timingSafeEqual(pickleWorker, credential))));
     if (!isOwner && !isWorker) {
       set.status = 401;
       set.headers["www-authenticate"] = "Bearer";

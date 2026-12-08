@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { Elysia } from "elysia";
+import { createHash } from "node:crypto";
 import { createApp } from "../src/app";
 import { Queue } from "../src/modules/support/queue.service";
 
 const token = "s".repeat(48);
 const owner = "o".repeat(48);
+const pickleWorker = "arlo_worker_" + "k".repeat(43);
 const id = "1111111111111111111";
 const databases: Queue[] = [];
 afterEach(() => { databases.splice(0).forEach(db => db.close()); });
@@ -14,7 +16,8 @@ function fixture(releasesApp?: Pick<Elysia, "handle">, activityApp?: Pick<Elysia
   const posts: string[] = [];
   const url = "https://discord.com/channels/1/2/3";
   const app = createApp({
-    token, ownerToken: owner, queue, ready: () => true,
+    token, ownerToken: owner, pickleWorkerDigest: createHash("sha256").update(pickleWorker).digest("hex"),
+    queue, ready: () => true,
     post: async input => { posts.push(input.answer); return url; },
     publish: async () => ({ message_url: url }),
     search: async (scope, query) => ({ scope, query })
@@ -48,7 +51,7 @@ test("poll, synchronous publication, lost response retry and private report ackn
 
 test("private routes enforce capabilities before validating input", async () => {
   const { request } = fixture();
-  for (const path of ["/pending", "/reply", "/unreported", "/ack", "/announce", "/search"]) {
+  for (const path of ["/pending", "/processing", "/reply", "/unreported", "/ack", "/announce", "/search"]) {
     expect((await request(path)).status).toBe(401);
   }
   expect((await request("/announce", token, { text: "hi" })).status).toBe(403);
@@ -61,6 +64,21 @@ test("private routes enforce capabilities before validating input", async () => 
   expect((await request("/search?scope=dm&q=hello", token)).status).toBe(400);
   expect((await request("/search?scope=qna&q=hello", owner)).status).toBe(200);
   expect((await request("/health")).headers.get("cache-control")).toContain("no-store");
+});
+
+test("Pickle worker claims an actual question once and cannot announce", async () => {
+  const { request, queue } = fixture();
+  queue.enqueue({ id, channelId: id, authorId: id, question: "How do I update?" });
+  expect((await request("/processing", owner, { request_id: id })).status).toBe(403);
+  expect((await request("/processing", pickleWorker + "x", { request_id: id })).status).toBe(401);
+  expect((await request("/processing", pickleWorker, { request_id: "invalid" })).status).toBe(400);
+  expect((await request("/announce", pickleWorker, { text: "hi" })).status).toBe(403);
+  expect((await request("/pending", pickleWorker)).status).toBe(200);
+  const claim = await request("/processing", pickleWorker, { request_id: id });
+  expect(claim.status).toBe(200);
+  expect(await claim.json()).toEqual({ request_id: id, status: "processing" });
+  expect((await request("/processing", pickleWorker, { request_id: id })).status).toBe(409);
+  expect(await (await request("/pending", pickleWorker)).json()).toEqual({ requests: [] });
 });
 
 test("only exact POST /github/releases reaches the independent raw-body handler", async () => {

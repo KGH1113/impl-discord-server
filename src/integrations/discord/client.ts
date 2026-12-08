@@ -3,6 +3,7 @@ import {
   PermissionFlagsBits, Routes, type APIMessage, type Message, type GuildBasedChannel,
 } from "discord.js";
 import { HttpError, PostNotSentError, type PostInput, type Queue } from "../../modules/support/queue.service";
+import { createReactionSync, updateStatusReaction } from "./status-reactions";
 
 export interface DiscordConfig {
   token: string;
@@ -86,7 +87,7 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.name : "unknown error";
 }
 
-export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue">) {
+export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue" | "nextReactions" | "markReaction" | "deferReaction">) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
@@ -97,6 +98,13 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
     rest: { retries: 0, timeout: 15_000 },
   });
   let verified = false;
+  const reactions = createReactionSync(queue, ready, async (job, signal) => {
+    const room = await client.channels.fetch(job.channel_id, { force: true });
+    if (!room || room.isDMBased() || !allowsRoom(config, room) || client.user?.id !== config.botId) {
+      throw new Error("Reaction destination outside configured scope");
+    }
+    await updateStatusReaction(client.rest, job, signal);
+  }, error => console.error("Discord status reaction deferred:", describeError(error)));
   const notices = new Map<string, number>();
   let nextCleanup = 0;
 
@@ -129,6 +137,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
     const status = queue.enqueue({
       id: message.id, channelId: channel.id, authorId: message.author.id, question,
     });
+    if (status === "queued") void reactions.kick();
     if (status !== "limited") return;
     await notice(message, "지금은 질문을 더 접수할 수 없어요. 잠시 후 다시 시도해 주세요. / Please try again shortly.");
   }
@@ -169,6 +178,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
         timer = setTimeout(() => reject(new Error("Discord gateway readiness timed out")), 45_000);
       });
       await Promise.all([authenticated, client.login(config.token)]);
+      reactions.start();
     } catch (error) {
       verified = false;
       await client.destroy();
@@ -240,5 +250,9 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
     }
     return messageUrl(room.id, posted.id);
   }
-  return { client, start, ready, post, stop() { verified = false; return client.destroy(); } };
+  return { client, start, ready, post, async stop() {
+    verified = false;
+    await reactions.stop();
+    await client.destroy();
+  } };
 }

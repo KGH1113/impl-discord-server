@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 
 const FIVE_MINUTES = 5 * 60_000;
 const LEASE_MS = 2 * 60_000;
+const PROCESSING_LEASE_MS = 10 * 60_000;
 const RETRY_DELAY_MS = 60_000;
 const RETENTION_MS = 30 * 24 * 60 * 60_000;
 
@@ -23,6 +24,9 @@ export interface Question {
   authorId: string;
   question: string;
 }
+
+export type ReactionStatus = "queued" | "processing" | "retrying" | "answered" | "escalated";
+type ReactionUpdate = { request_id: string; channel_id: string; status: ReactionStatus };
 
 export interface PostInput {
   requestId: string;
@@ -94,6 +98,20 @@ export class Queue {
       if (!columns.some(column => column.name === "escalate")) {
         this.db.exec("ALTER TABLE questions ADD COLUMN escalate INTEGER NOT NULL DEFAULT 0 CHECK(escalate IN (0, 1))");
       }
+      if (!columns.some(column => column.name === "reaction_status")) {
+        // NULL for old rows: do not add unsolicited reactions to historic messages.
+        this.db.exec(`
+          ALTER TABLE questions ADD COLUMN reaction_status TEXT
+            CHECK(reaction_status IN ('queued','processing','retrying','answered','escalated'));
+          ALTER TABLE questions ADD COLUMN reaction_due_at INTEGER;
+          ALTER TABLE questions ADD COLUMN reaction_failures INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE questions ADD COLUMN processing_until INTEGER NOT NULL DEFAULT 0;
+          CREATE INDEX questions_reaction_outbox ON questions(reaction_due_at)
+            WHERE reaction_due_at IS NOT NULL;
+          CREATE INDEX questions_research_leases ON questions(processing_until)
+            WHERE reaction_status = 'processing';
+        `);
+      }
     }).immediate();
   }
 
@@ -105,22 +123,70 @@ export class Queue {
       `).all(input.authorId, now - FIVE_MINUTES);
       if (recent.length >= 3) return "limited" as const;
       this.db.query(`
-        INSERT INTO questions (id, channel_id, author_id, question, created_at, ready_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(input.id, input.channelId, input.authorId, input.question, now, now);
+        INSERT INTO questions (id, channel_id, author_id, question, created_at, ready_at, reaction_status, reaction_due_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)
+      `).run(input.id, input.channelId, input.authorId, input.question, now, now, now);
       return "queued" as const;
     }).immediate();
+  }
+
+  beginProcessing(id: string): { request_id: string; status: "processing" } {
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const row = this.db.query<{
+        ready_at: number; processing_until: number; lease_until: number; message_url: string | null;
+      }, [string]>("SELECT ready_at, processing_until, lease_until, message_url FROM questions WHERE id = ?").get(id);
+      if (!row) throw new HttpError(404, "Unknown request");
+      if (row.message_url !== null) throw new HttpError(409, "Already answered");
+      if (row.processing_until > now || row.lease_until > now) throw new HttpError(409, "Already processing");
+      if (row.ready_at > now) throw new HttpError(409, "Question is waiting to retry");
+      this.checkCapacity(id, now);
+      this.db.query(`UPDATE questions SET processing_until = ?, reaction_status = 'processing',
+        reaction_due_at = ?, reaction_failures = 0 WHERE id = ?`).run(now + PROCESSING_LEASE_MS, now, id);
+      return { request_id: id, status: "processing" as const };
+    }).immediate();
+  }
+
+  private checkCapacity(id: string, now: number) {
+    const active = this.db.query(`SELECT id FROM questions WHERE id != ? AND message_url IS NULL
+      AND (processing_until > ? OR lease_until > ?) LIMIT 3`).all(id, now, now);
+    if (active.length >= 3) throw new HttpError(429, "Too many requests in progress");
+  }
+
+  nextReactions(limit = 10): ReactionUpdate[] {
+    const now = Date.now();
+    // A worker can disappear during research or a Discord send. Lost send
+    // receipts need reconciliation; abandoned research is eligible for pickup again.
+    this.db.query(`UPDATE questions SET processing_until = 0, reaction_due_at = ?, reaction_failures = 0,
+      reaction_status = CASE WHEN answer_hash IS NULL THEN 'queued' ELSE 'retrying' END
+      WHERE reaction_status = 'processing' AND processing_until <= ? AND lease_until <= ?
+        AND message_url IS NULL`).run(now, now, now);
+    return this.db.query<ReactionUpdate, [number, number]>(`
+      SELECT id AS request_id, channel_id, reaction_status AS status FROM questions
+      WHERE reaction_due_at <= ? ORDER BY reaction_due_at, created_at, id LIMIT ?
+    `).all(now, pageSize(limit));
+  }
+
+  markReaction(id: string, status: ReactionStatus): void {
+    this.db.query(`UPDATE questions SET reaction_due_at = NULL, reaction_failures = 0
+      WHERE id = ? AND reaction_status = ?`).run(id, status);
+  }
+
+  deferReaction(id: string, status: ReactionStatus): void {
+    this.db.query(`UPDATE questions SET reaction_due_at = ? + MIN(3600000, 60000 * (1 << MIN(reaction_failures, 6))),
+      reaction_failures = MIN(6, reaction_failures + 1)
+      WHERE id = ? AND reaction_status = ? AND reaction_due_at IS NOT NULL`).run(Date.now(), id, status);
   }
 
   pending(limit = 3): Pending[] {
     const now = Date.now();
     const rows = this.db.query<{
       request_id: string; channel_id: string; author_id: string; question: string; answer: string | null; escalate: number;
-    }, [number, number, number]>(`
+    }, [number, number, number, number]>(`
       SELECT id AS request_id, channel_id, author_id, question, answer, escalate FROM questions
-      WHERE message_url IS NULL AND ready_at <= ? AND lease_until <= ?
+      WHERE message_url IS NULL AND ready_at <= ? AND lease_until <= ? AND processing_until <= ?
       ORDER BY ready_at, created_at, id LIMIT ?
-    `).all(now, now, pageSize(limit));
+    `).all(now, now, now, pageSize(limit));
     return rows.map(({ answer, escalate, ...question }) =>
       answer === null ? question : { ...question, answer_to_retry: answer, escalate: Boolean(escalate) });
   }
@@ -139,13 +205,13 @@ export class Queue {
         WHERE author_id = ? AND channel_id = ? AND question = ? AND created_at BETWEEN ? AND ?
         ORDER BY created_at, id LIMIT 1
       `).run(hash, expiresAt, authorId, channelId, question, issuedAt, expiresAt);
-      const row = this.db.query<TestRequestRow, [number, number, string]>(`
+      const row = this.db.query<TestRequestRow, [number, number, number, string]>(`
         SELECT q.id AS request_id, q.channel_id, q.author_id, q.question, q.answer, q.message_url, q.escalate,
           q.acknowledged_at IS NOT NULL AS acknowledged,
-          (q.message_url IS NULL AND q.ready_at <= ? AND q.lease_until <= ?) AS pending
+          (q.message_url IS NULL AND q.ready_at <= ? AND q.lease_until <= ? AND q.processing_until <= ?) AS pending
         FROM test_request_bindings b JOIN questions q ON q.id = b.request_id
         WHERE b.scope_hash = ?
-      `).get(now, now, hash);
+      `).get(now, now, now, hash);
       if (!row) return null;
       return { ...row, pending: Boolean(row.pending), acknowledged: Boolean(row.acknowledged), escalate: Boolean(row.escalate) };
     }).immediate();
@@ -163,13 +229,14 @@ export class Queue {
       }
       if (row.message_url !== null) return { postedUrl: row.message_url };
       if (row.lease_until > now) throw new HttpError(409, "This reply is already in progress");
-      const active = this.db.query("SELECT id FROM questions WHERE message_url IS NULL AND lease_until > ? LIMIT 3").all(now);
-      if (active.length >= 3) throw new HttpError(429, "Too many replies in progress");
+      this.checkCapacity(id, now);
       const token = randomUUID();
       this.db.query(`
-        UPDATE questions SET answer = ?, answer_hash = ?, escalate = ?, lease_token = ?, lease_until = ?
+        UPDATE questions SET answer = ?, answer_hash = ?, escalate = ?, lease_token = ?, lease_until = ?,
+          processing_until = 0, reaction_status = 'processing',
+          reaction_due_at = CASE WHEN reaction_status = 'processing' THEN reaction_due_at ELSE ? END
         WHERE id = ?
-      `).run(answer, hash, Number(escalate), token, now + LEASE_MS, id);
+      `).run(answer, hash, Number(escalate), token, now + LEASE_MS, now, id);
       return { token, channelId: row.channel_id, reconcileOnly: row.answer_hash !== null };
     }).immediate();
   }
@@ -189,21 +256,24 @@ export class Queue {
       // Only positively rejected first attempts may become sendable again.
       if (error instanceof PostNotSentError && !claim.reconcileOnly) {
         this.db.query(`
-          UPDATE questions SET lease_token = NULL, lease_until = 0, ready_at = ?, answer = NULL, answer_hash = NULL
+          UPDATE questions SET lease_token = NULL, lease_until = 0, ready_at = ?, answer = NULL, answer_hash = NULL,
+            reaction_status = 'retrying', reaction_due_at = ?, reaction_failures = 0
           WHERE id = ? AND lease_token = ?
-        `).run(Date.now() + RETRY_DELAY_MS, id, claim.token);
+        `).run(Date.now() + RETRY_DELAY_MS, Date.now(), id, claim.token);
       } else {
         this.db.query(`
-          UPDATE questions SET lease_token = NULL, lease_until = 0, ready_at = ? WHERE id = ? AND lease_token = ?
-        `).run(Date.now() + RETRY_DELAY_MS, id, claim.token);
+          UPDATE questions SET lease_token = NULL, lease_until = 0, ready_at = ?,
+            reaction_status = 'retrying', reaction_due_at = ?, reaction_failures = 0 WHERE id = ? AND lease_token = ?
+        `).run(Date.now() + RETRY_DELAY_MS, Date.now(), id, claim.token);
       }
       if (error instanceof HttpError) throw error;
       throw new HttpError(503, "Discord delivery could not be confirmed. Retry the same answer.");
     }
     const saved = this.db.query(`
-      UPDATE questions SET message_url = ?, posted_at = ?, lease_token = NULL, lease_until = 0
+      UPDATE questions SET message_url = ?, posted_at = ?, lease_token = NULL, lease_until = 0,
+        reaction_status = ?, reaction_due_at = ?, reaction_failures = 0
       WHERE id = ? AND lease_token = ?
-    `).run(url, Date.now(), id, claim.token);
+    `).run(url, Date.now(), escalate ? "escalated" : "answered", Date.now(), id, claim.token);
     if (saved.changes === 0) throw new HttpError(409, "Reply ownership changed. Retry the same answer.");
     return { message_url: url };
   }

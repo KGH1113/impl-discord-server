@@ -18,7 +18,7 @@ export async function startDaemon() {
   const releases = config.githubReleases ? createGithubReleasesModule(config.githubReleases) : undefined;
   const activity = config.githubActivity ? createGithubActivityModule(config.githubActivity) : undefined;
   const app = createApp({
-    token: config.token, ownerToken: config.ownerToken, queue,
+    token: config.token, ownerToken: config.ownerToken, pickleWorkerDigest: config.pickleWorkerDigest, queue,
     testAccess: createTestAccess(queue, discord.post, {
       guildOwnerId: config.discord.ownerId, grantPath: join(dirname(config.databasePath), "test-grant.json")
     }),
