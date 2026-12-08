@@ -7,6 +7,8 @@ const LEASE_MS = 2 * 60_000;
 const PROCESSING_LEASE_MS = 10 * 60_000;
 const RETRY_DELAY_MS = 60_000;
 const RETENTION_MS = 30 * 24 * 60 * 60_000;
+const GUIDANCE_PAGE_SIZE = 8;
+const discordId = /^\d{17,20}$/;
 
 export class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -23,6 +25,18 @@ export interface Question {
   authorId: string;
   question: string;
 }
+
+export interface OwnerGuidanceInput {
+  messageId: string;
+  channelId: string;
+  authorId: string;
+  text: string;
+  sourceMessageId?: string;
+}
+
+type GuidanceRecord = {
+  message_id: string; channel_id: string; author_id: string; text: string; source_message_id: string | null;
+};
 
 export type ReactionStatus = "queued" | "processing" | "retrying" | "answered" | "escalated";
 type ReactionUpdate = { request_id: string; channel_id: string; status: ReactionStatus };
@@ -91,6 +105,15 @@ export class Queue {
         request_id TEXT NOT NULL,
         expires_at INTEGER NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS owner_support_guidance (
+        message_id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL,
+        author_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        source_message_id TEXT
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS owner_guidance_by_message
+        ON owner_support_guidance(length(message_id) DESC, message_id DESC);
     `);
     this.db.transaction(() => {
       const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(questions)").all();
@@ -112,6 +135,38 @@ export class Queue {
         `);
       }
     }).immediate();
+  }
+
+  saveOwnerGuidance(input: OwnerGuidanceInput): "saved" | "duplicate" {
+    const { messageId, channelId, authorId, sourceMessageId } = input;
+    if (![messageId, channelId, authorId].every(id => discordId.test(id)) ||
+        (sourceMessageId !== undefined && !discordId.test(sourceMessageId))) {
+      throw new HttpError(400, "Invalid Discord guidance source");
+    }
+    const text = input.text.trim();
+    if (!text || text.length > 4000) throw new HttpError(400, "Guidance must contain 1–4000 characters");
+    const saved = this.db.query(`
+      INSERT INTO owner_support_guidance (message_id, channel_id, author_id, text, source_message_id)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(message_id) DO NOTHING
+    `).run(messageId, channelId, authorId, text, sourceMessageId ?? null);
+    return saved.changes ? "saved" : "duplicate";
+  }
+
+  listOwnerGuidance(before?: string) {
+    if (before !== undefined && !discordId.test(before)) throw new HttpError(400, "Invalid guidance cursor");
+    // Discord snowflake order, even across a digit-length boundary or a late gateway delivery.
+    const cursor = before === undefined ? [] : [before.length, before];
+    const records = this.db.query<GuidanceRecord, (string | number)[]>(`
+      SELECT message_id, channel_id, author_id, text, source_message_id FROM owner_support_guidance
+      ${before === undefined ? "" : "WHERE (length(message_id), message_id) < (?, ?)"}
+      ORDER BY length(message_id) DESC, message_id DESC LIMIT ?
+    `).all(...cursor, GUIDANCE_PAGE_SIZE + 1);
+    const more = records.length > GUIDANCE_PAGE_SIZE;
+    if (more) records.pop();
+    return {
+      owner_guidance: records,
+      ...(more && { owner_guidance_next_before: records[records.length - 1].message_id })
+    };
   }
 
   enqueue(input: Question, now = Date.now()): "queued" | "duplicate" {

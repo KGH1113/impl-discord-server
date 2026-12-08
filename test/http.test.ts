@@ -69,6 +69,25 @@ test("private routes enforce capabilities before validating input", async () => 
   expect((await request("/health")).headers.get("cache-control")).toContain("no-store");
 });
 
+test("only production readers see guidance, bundled with polls and successful research claims", async () => {
+  const { queue, request } = fixture();
+  queue.saveOwnerGuidance({ messageId: id, authorId: id, channelId: id, text: "Use a short example." });
+  const page = queue.listOwnerGuidance();
+  expect((await request("/owner-guidance")).status).toBe(401);
+  for (const credential of [token, pickleWorker, owner]) {
+    expect(await (await request("/owner-guidance", credential)).json()).toEqual(page);
+    expect((await request("/owner-guidance", credential, { text: "other" })).status).toBe(404);
+  }
+  expect((await request("/owner-guidance?before=invalid", token)).status).toBe(400);
+  expect(await (await request("/pending?limit=3", pickleWorker)).json()).toEqual({ requests: [] });
+  queue.enqueue({ id, channelId: id, authorId: id, question: "How?" });
+  expect(await (await request("/pending?limit=3", pickleWorker)).json()).toEqual({ requests: queue.pending(), ...page });
+  queue.saveOwnerGuidance({ messageId: "1111111111111111112", authorId: id, channelId: id, text: "Prefer Korean." });
+  expect(await (await request("/processing", pickleWorker, { request_id: id })).json())
+    .toEqual({ request_id: id, status: "processing", ...queue.listOwnerGuidance() });
+  expect((await request("/processing", pickleWorker, { request_id: id })).status).toBe(409);
+});
+
 test("Pickle worker claims an actual question once and cannot announce", async () => {
   const { request, queue } = fixture();
   queue.enqueue({ id, channelId: id, authorId: id, question: "How do I update?" });

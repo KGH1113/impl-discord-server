@@ -94,7 +94,7 @@ test("assignment checks current member, role hierarchy and every channel before 
 
 test("member role assignment subscribes to member events even without member cards", async () => {
   const relay = createDiscord({ ...config, token: "unused", ownerId: "owner", channelIds: [], helpForumIds: [] }, {
-    enqueue: () => "queued", nextReactions: () => [], markReaction() {}, deferReaction() {},
+    enqueue: () => "queued", saveOwnerGuidance: () => "saved", nextReactions: () => [], markReaction() {}, deferReaction() {},
   });
   expect(relay.client.options.intents.has(GatewayIntentBits.GuildMembers)).toBe(true);
   await relay.stop();

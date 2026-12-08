@@ -75,6 +75,7 @@ test.each([
   const combined = layout === "combined";
   const queue = new Queue(":memory:");
   const relay = createDiscord(config, {
+    saveOwnerGuidance: entry => queue.saveOwnerGuidance(entry),
     enqueue: input => queue.enqueue(input), nextReactions: () => [], markReaction() {}, deferReaction() {},
   });
   const { client } = relay;
@@ -171,6 +172,7 @@ test.each([
 
 test("a lost Discord response is reconciled from the original channel without a second send", async () => {
   const relay = createDiscord(config, {
+    saveOwnerGuidance() { return "duplicate"; },
     enqueue() { return "queued"; }, nextReactions() { return []; }, markReaction() {}, deferReaction() {},
   });
   const { client } = relay;

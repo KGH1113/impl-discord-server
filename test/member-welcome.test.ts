@@ -176,6 +176,7 @@ test("member intent and partials follow the configured public and private routes
   ]) {
     const relay = createDiscord({ guildId: "guild", botId: "bot", ownerId: "owner", ...routes,
       token: "fixture", channelIds: [], helpForumIds: [] }, {
+      saveOwnerGuidance() { return "duplicate"; },
       enqueue() { return "queued"; }, nextReactions: () => [], markReaction() {}, deferReaction() {},
     });
     const publicCards = "memberChannels" in routes || "memberActivityChannelId" in routes;

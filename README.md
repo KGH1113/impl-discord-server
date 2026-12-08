@@ -4,6 +4,8 @@ IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기
 
 ## 질문 하나가 처리되는 과정
 
+운영자는 Arlo가 듣는 공개 도움 포럼이나 일반 채널에서 `@Arlo 앞으로 기술 용어는 요청받았을 때만 써줘`처럼 답변 지침을 남길 수 있다. 본인이 쓴 답변에 Discord의 **답장**으로 `@Arlo 이거 기억해놔`라고 쓰면 그 원문을 저장한다. 별도 메시지로 같은 요청을 할 때는 바로 앞 메시지도 운영자 본인이 쓴 글이어야 한다. 저장된 지시에는 📌가 붙는다. 홈서버가 운영자 계정과 원문을 확인해 별도 SQLite 테이블에 기록하며, 지원 질문의 30일 정리와 서비스 재시작 뒤에도 지침이 유지된다. 같은 주제를 정정할 때는 새 지침을 보내면 작업자가 최신 지침을 우선한다.
+
 1. Discord Gateway에서 지정한 채널의 봇 멘션과 도움 포럼의 새 게시물을 받는다. 공개 도움 글에서는 Arlo 답변에 Discord의 **답장**을 사용하면 멘션을 다시 입력하지 않아도 대화가 이어진다. 한 사용자가 연달아 질문해도 각 메시지를 SQLite에 한 번씩 접수한다.
 2. Pickle 작업자가 5분마다 `GET /pending`을 조회한다. 작업자는 질문을 처리하기 직전에 `POST /processing`으로 맡는다. 동시에 최대 3건을 맡을 수 있고, 작업자가 응답하기 전에 중단되면 10분 뒤 다른 실행이 이어받는다.
 3. 작업자가 `POST /reply`로 답변하면 봇이 원래 메시지에 답글을 게시한다. 성공 응답의 `message_url`은 Discord가 반환한 메시지 ID에서 만든다.
@@ -49,6 +51,7 @@ HTTP 조립은 `src/app.ts`, 실행·종료 처리는 `src/index.ts`, 환경 설
 |---|---|---|
 | `GET /health`, `GET /ready` | 공개 | 프로세스 상태와 봇 연결 상태. 준비되지 않으면 `/ready`가 503을 반환한다. |
 | `GET /pending?limit=3` | 작업자 | `requests[]`에 접수 번호, 질문, 작성자 ID, 원래 채널 또는 스레드 ID를 반환한다. |
+| `GET /owner-guidance` | 작업자·운영자 | 검증된 운영 지침을 최신순으로 조회한다. 다음 페이지는 `owner_guidance_next_before` 값을 `before`로 전달한다. |
 | `POST /processing` | 작업자 | `{"request_id":"<Discord 메시지 ID>"}`로 질문 처리를 시작한다. 이미 처리 중이거나 답변이 게시된 경우 409를 반환한다. |
 | `POST /reply` | 작업자 | `{"request_id":"<Discord 메시지 ID>","answer":"답변","escalate":false}` → `{"message_url":"…"}`. 답변은 최대 2,000자다. `escalate:true`이면 지정된 운영자 한 명만 호출한다. |
 | `GET /unreported?limit=20` | 작업자 | `receipts[]`에서 답변, 질문, Discord 게시 링크를 복구한다. |

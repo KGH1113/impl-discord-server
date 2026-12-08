@@ -3,7 +3,7 @@ import { Elysia } from "elysia";
 
 export const RELAY_BODY_LIMIT = 24_576;
 export const WEBHOOK_BODY_LIMIT = 4 * 1024 * 1024;
-const protectedPaths = new Set(["/announce", "/announcement-drafts", "/pending", "/processing", "/reply", "/unreported", "/ack", "/search"]);
+const protectedPaths = new Set(["/announce", "/announcement-drafts", "/pending", "/processing", "/reply", "/unreported", "/ack", "/search", "/owner-guidance"]);
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 // Bun enforces the global transport limit. When sharing a server with the
@@ -76,7 +76,8 @@ export function createRelayAccess(token: string, ownerToken: string | undefined,
       set.headers["www-authenticate"] = "Bearer";
       return { error: "Authentication required" };
     }
-    if ((path === "/announce" && !isOwner) || (isOwner && path !== "/announce" && path !== "/search")) {
+    if ((path === "/announce" && !isOwner) ||
+        (isOwner && path !== "/announce" && path !== "/search" && path !== "/owner-guidance")) {
       set.status = 403;
       return { error: "Credential is not authorized for this operation" };
     }

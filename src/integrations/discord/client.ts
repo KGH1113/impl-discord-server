@@ -2,7 +2,7 @@ import {
   ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType,
   Partials, PermissionFlagsBits, Routes, type APIMessage, type Message, type GuildBasedChannel,
 } from "discord.js";
-import { HttpError, PostNotSentError, type PostInput, type Queue } from "../../modules/support/queue.service";
+import { HttpError, PostNotSentError, type OwnerGuidanceInput, type PostInput, type Queue } from "../../modules/support/queue.service";
 import { productNames } from "../../config/products";
 import { createReactionSync, updateStatusReaction } from "./status-reactions";
 import { bindMemberWelcome } from "./member-welcome";
@@ -12,6 +12,7 @@ import { bindMessageLog } from "./message-log";
 import { bindVoiceLog } from "./voice-log";
 import { bindMemberActivityLog } from "./member-activity-log";
 import type { MessageSnapshots } from "./message-snapshots";
+import { ownerGuidance, readSameChannelMessage } from "./owner-guidance";
 
 export interface DiscordConfig {
   token: string;
@@ -100,6 +101,21 @@ export function isReceipt(message: ReceiptMessage, botId: string, requestId: str
     message.embeds.some(embed => embed.footer?.text === receiptLabel(requestId));
 }
 
+function referencedQuestionId(config: DiscordConfig, channelId: string, previous?: APIMessage) {
+  const original = previous?.message_reference;
+  const id = original?.message_id;
+  if (previous?.type === MessageType.Reply && id && /^\d{17,20}$/.test(id) &&
+      original.channel_id === channelId && (!original.guild_id || original.guild_id === config.guildId) &&
+      isReceipt(previous, config.botId, id)) return id;
+}
+
+export async function guidanceForOwnerMessage(config: DiscordConfig, message: Message): Promise<OwnerGuidanceInput | undefined> {
+  if (!message.inGuild() || message.author.id !== config.ownerId || message.author.bot || message.webhookId || message.messageSnapshots?.size ||
+      message.guild.id !== config.guildId || message.guild.ownerId !== config.ownerId ||
+      !allowsRoom(config, message.channel) || (message.type !== MessageType.Default && message.type !== MessageType.Reply)) return;
+  return ownerGuidance(config, message, previous => !!referencedQuestionId(config, message.channel.id, previous));
+}
+
 async function intakeQuestion(config: DiscordConfig, message: Message<true>) {
   const channel = message.channel;
   const hasAttachment = message.attachments.size > 0;
@@ -124,22 +140,13 @@ async function intakeQuestion(config: DiscordConfig, message: Message<true>) {
 
   // Read at most two known messages, both from this public thread. An ordinary
   // mention can still stand on its own if the referenced message was deleted.
-  async function read(id: string) {
-    const result = await message.client.rest.get(Routes.channelMessage(channel.id, id))
-      .catch(() => undefined) as APIMessage | undefined;
-    return result?.id === id && result.channel_id === channel.id ? result : undefined;
-  }
-  const previous = await read(reference.messageId);
-  const original = previous?.message_reference;
-  const originalId = original?.message_id;
-  if (!previous || previous.type !== MessageType.Reply || !originalId ||
-      !/^\d{17,20}$/.test(originalId) || original.channel_id !== channel.id ||
-      (original.guild_id && original.guild_id !== config.guildId) ||
-      !isReceipt(previous, config.botId, originalId)) return direct;
+  const previous = await readSameChannelMessage(message, reference.messageId);
+  const originalId = referencedQuestionId(config, channel.id, previous);
+  if (!previous || !originalId) return direct;
 
   const marked = previous.embeds.find(embed => embed.footer?.text === receiptLabel(originalId));
   const previousAnswer = marked?.description || previous.content;
-  const prior = await read(originalId);
+  const prior = await readSameChannelMessage(message, originalId);
   // Keep speaker boundaries intact even when quoted content contains newlines or labels.
   return {
     member_follow_up: current,
@@ -196,13 +203,13 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.name : "unknown error";
 }
 
-export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue" | "nextReactions" | "markReaction" | "deferReaction">, snapshots?: MessageSnapshots) {
+export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue" | "nextReactions" | "markReaction" | "deferReaction" | "saveOwnerGuidance">, snapshots?: MessageSnapshots) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
       ...(config.serverLogChannelId ? [GatewayIntentBits.GuildModeration, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessageReactions] : []),
       ...(config.serverLogChannelId || config.memberRoleId || config.memberChannels || config.memberActivityChannelId || config.joinLogChannelId ? [GatewayIntentBits.GuildMembers] : []),
-      ...(config.helpForumIds.length || config.serverLogChannelId ? [GatewayIntentBits.MessageContent] : []),
+      ...(config.helpForumIds.length || config.channelIds.length || config.serverLogChannelId ? [GatewayIntentBits.MessageContent] : []),
     ],
     partials: config.memberChannels || config.memberActivityChannelId ? [Partials.GuildMember] : [],
     allowedMentions: { parse: [], repliedUser: false },
@@ -242,9 +249,22 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
     if (!message.inGuild() || !verified || message.author.bot || message.webhookId ||
       (message.type !== MessageType.Default && message.type !== MessageType.Reply)) return;
     const channel = message.channel;
+    if (!allowsRoom(config, channel)) return;
     const question = await intakeQuestion(config, message);
+    if (message.author.id === config.ownerId) {
+      try {
+        const guidance = await guidanceForOwnerMessage(config, message);
+        if (guidance) {
+          queue.saveOwnerGuidance(guidance);
+          // Discord's own reaction PUT is idempotent, including on a redelivered event.
+          void message.react("📌").catch(error => console.error("Discord guidance reaction failed:", describeError(error)));
+        }
+      } catch (error) {
+        console.error("Discord owner guidance write failed:", describeError(error));
+      }
+    }
     if (!question) {
-      if (allowsRoom(config, channel) && new RegExp(`^\\s*<@!?${config.botId}>\\s*$`).test(message.content)) {
+      if (new RegExp(`^\\s*<@!?${config.botId}>\\s*$`).test(message.content)) {
         await notice(message, "Arlo를 멘션할 때 질문을 함께 적어 주세요. / Mention Arlo with your question so I can help.");
       }
       return;

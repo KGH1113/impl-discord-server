@@ -46,7 +46,10 @@ test("one synthetic owner question can be answered and acknowledged without expo
   queue.enqueue({ id: foreignId, channelId: room, authorId: "other", question }, now - 400);
   queue.enqueue({ id, channelId: room, authorId: owner, question }, now - 300);
   queue.enqueue({ id: secondId, channelId: room, authorId: owner, question }, now - 200);
+  queue.saveOwnerGuidance({ messageId: secondId, channelId: room, authorId: owner, text: "Private support guidance" });
+  expect((await call("/owner-guidance")).status).toBe(403);
   const pending = await (await call("/pending?limit=3")).json();
+  expect(pending).not.toHaveProperty("owner_guidance");
   expect(pending.requests).toEqual([{ request_id: id, channel_id: room, author_id: owner, question }]);
   for (const forbidden of [
     { request_id: foreignId, answer }, { request_id: secondId, answer },
