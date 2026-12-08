@@ -1,0 +1,78 @@
+# IMPL_ Discord 서버
+
+IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기고, 답변을 원래 Discord 대화에 게시하는 Bun·TypeScript·Elysia 서비스다. 운영자 공지와 공개 포럼 검색도 제공한다.
+
+## 질문 하나가 처리되는 과정
+
+1. Discord Gateway에서 지정한 채널의 봇 멘션 또는 도움 포럼의 새 게시물을 받는다. 질문은 SQLite에 기록한다. 사용자당 5분에 3건을 접수한다.
+2. Pickle 작업자가 HTTPS로 `GET /pending`을 조회한다. 가져가기만 한 질문은 대기열에 남는다. 기본 조회 크기는 3건이며, 같은 서버에서 동시에 게시할 수 있는 답변도 3건이다.
+3. 작업자가 `POST /reply`로 답변하면 봇이 원래 메시지에 답글을 게시한다. 성공 응답의 `message_url`은 Discord가 반환한 메시지 ID에서 만든다.
+4. 작업자가 Pickle 개인 대화에 요약과 링크를 보낸 뒤 `POST /ack`로 기록한다. 재시작 시에는 `GET /unreported`에서 미보고 건을 가져온다. **폴링할 때는 대기 질문과 미보고 건을 모두 확인한다.** Discord 게시와 Pickle 알림은 서로 다른 작업이다. 같은 접수 번호로 알림을 중복 제거하고, 수신 사실을 실제로 확인한 뒤 승인해야 한다.
+
+## HTTP 계약
+
+인증은 `Authorization: Bearer <credential>`을 사용한다. 일반 작업자와 운영자 자격증명은 각각 별도로 생성한다. 운영자 자격증명은 운영자 전용 작업에서만 접근하도록 연결한다. API 서버는 이 자격증명의 소유를 운영자 권한으로 취급한다.
+
+| 요청 | 권한 | 입력과 결과 |
+|---|---|---|
+| `GET /health`, `GET /ready` | 공개 | 프로세스 상태와 봇 연결 상태. 준비되지 않으면 `/ready`가 503을 반환한다. |
+| `GET /pending?limit=3` | 작업자 | `requests[]`에 접수 번호, 질문, 작성자 ID, 원래 채널 또는 스레드 ID를 반환한다. |
+| `POST /reply` | 작업자 | `{"request_id":"<Discord 메시지 ID>","answer":"답변","escalate":false}` → `{"message_url":"…"}`. 답변은 최대 2,000자다. `escalate:true`이면 지정된 운영자 한 명만 호출한다. |
+| `GET /unreported?limit=20` | 작업자 | `receipts[]`에서 답변, 질문, Discord 게시 링크를 복구한다. |
+| `POST /ack` | 작업자 | `{"request_id":"<Discord 메시지 ID>"}`. 이미 기록한 승인을 반복할 수 있다. |
+| `GET /search?scope=help&q=검색어` | 작업자·운영자 | 공개 도움 포럼에서 본문과 원문 링크를 찾는다. `scope=qna`는 공개 Q&A 포럼에서 서버 운영자가 작성한 답변만 반환한다. |
+| `POST /announce` | 운영자 | `{"request_id":"<고유 키 8~64자>","text":"공지","role_id":"<선택한 역할 ID>"}`. 지정된 공지 채널에만 게시하며 구독 역할 하나를 선택할 수 있다. 키로는 영문·숫자·하이픈·밑줄을 쓴다. |
+
+일반 답변은 역할이나 `@everyone`을 호출할 수 없다. 공지용 역할 ID는 서버 설정의 허용 목록에서 검사한다. 답변 생성에 사용하는 GitHub 자격증명과 Pickle의 개인 대화는 중계 서버에서 관리하지 않는다. 공개 답변 작업에는 공개 저장소만 읽을 수 있는 별도 실행 환경을 사용한다.
+
+### 재시도와 검색 범위
+
+- 응답이 끊기면 **같은 접수 번호·답변·운영자 호출 여부**로 다시 요청한다. 이미 게시된 경우 같은 링크를 반환한다. `answer_to_retry`가 있으면 저장된 본문과 `escalate`를 그대로 사용한다.
+- 전송 결과가 불명확하면 봇이 원래 채널의 최근 메시지 최대 1,000개에서 자체 게시 증거를 확인한다. 확인할 수 없으면 409와 함께 멈춘다. 이런 경우 운영자가 원문에서 게시 여부를 확인한다. 새 접수 번호로 같은 공지를 다시 보내면 구독자가 두 번 호출될 수 있다.
+- 429는 호출 제한, 503은 일시적인 연결 또는 서비스 오류다. 클라이언트는 지연 후 재시도하고, `Retry-After`가 있으면 따른다. 401 또는 403은 자격증명과 채널 권한을 확인한다.
+- 검색은 공개 포럼의 활성 스레드와 최근 보관 스레드 100개를 대상으로 최대 10건을 반환한다. 범위가 잘리면 `partial:true`다. 삭제된 자료를 장기 색인하지 않는다.
+- 받은 질문은 재시작 후에도 남는다. 프로세스가 완전히 꺼져 있던 동안의 Discord 질문은 소급 수집하지 않는다. 보고 승인 후 30일이 지난 질문의 본문·답변·작성자 정보는 정리하고 재시도 식별 정보와 게시 링크는 유지한다.
+
+## 로컬 실행
+
+`.env.example`을 기준으로 환경을 준비한다. 자동 도움 포럼 접수에는 Discord Developer Portal의 **Message Content Intent**와 채널·스레드 읽기, 메시지 기록 읽기, 답글 게시, 링크 임베드 권한이 필요하다. 역할 핑은 선택한 역할의 호출 권한도 확인한다.
+
+```sh
+bun install --frozen-lockfile
+bun run typecheck
+bun run test
+bun start
+```
+
+실제 질문을 처리하는 Gateway 리스너는 봇 계정당 이 서비스 한 인스턴스만 실행한다. 단위 테스트는 외부 Discord 게시나 개인 메시지 발송 없이 수행한다.
+
+## 배포와 운영
+
+PR에서는 GitHub Actions가 고정된 Bun 버전으로 타입 검사와 테스트를 수행하고 Linux amd64 Docker 이미지를 빌드한다. `main`에 푸시되면 같은 검사를 통과한 이미지와 활성화 스크립트를 묶어 체크섬을 검증하고, 임시 Tailscale 러너에서 SSH로 홈서버에 전달한다. 레지스트리 자격증명은 필요 없다. 홈서버에서는 이미지 ID와 커밋을 검사하고, 이전 서비스를 멈추고 SQLite를 백업한 뒤 새 컨테이너를 시작한다. 준비 상태 확인에 실패하면 이전 릴리즈를 다시 시작한다.
+
+GitHub의 `production` 배포에 사용할 러너는 tailnet에서 `tag:gh-runner`로 가입하고 `kgh@kgh`로 Tailscale SSH를 사용할 수 있어야 한다. GitHub CLI가 요청할 때 값을 입력한다.
+
+```sh
+gh secret set TS_OAUTH_CLIENT_ID --repo KGH1113/impl-discord-server
+gh secret set TS_OAUTH_SECRET --repo KGH1113/impl-discord-server
+gh secret list --repo KGH1113/impl-discord-server
+```
+
+실제 Discord 토큰과 릴레이 자격증명은 홈서버의 `~/.config/arlo-relay/service.env`에 보관한다(모드 0600). GitHub에는 러너 접속에 필요한 시크릿만 둔다. 컨테이너가 재배포되어도 데이터는 `~/.local/state/arlo-relay`에 남는다. 배포 중 생성한 SQLite 백업은 `~/.local/share/arlo-relay/backups`에 보관된다. 백업에도 질문이 포함되므로 원본 데이터의 보관 기간과 함께 관리한다.
+
+```sh
+# GitHub에서 빌드 및 배포 확인
+gh run list --repo KGH1113/impl-discord-server --workflow relay.yml
+# 홈서버에서 상태, 최근 로그, Discord 준비 상태 확인
+systemctl --user status arlo-relay
+journalctl --user -u arlo-relay -n 50 --no-pager
+curl -fsS http://127.0.0.1:4328/ready
+```
+
+공개 경로는 Cloudflare Tunnel → Nginx(`127.0.0.1:8080`) → 컨테이너(`127.0.0.1:4328`) 순서다. 최초 한 번 홈서버에서 확정한 호스트명을 지정해 라우팅을 연결한다. 배포할 때마다 Nginx나 공용 터널을 재시작할 필요는 없다.
+
+```sh
+sudo python3 ~/.local/share/arlo-relay/current/deploy/install-routing.py --hostname "$RELAY_HOSTNAME"
+cloudflared tunnel route dns impl1113-home "$RELAY_HOSTNAME"
+curl -fsS "https://$RELAY_HOSTNAME/ready"
+```

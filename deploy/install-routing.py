@@ -1,0 +1,125 @@
+"""Install the relay's Nginx vhost and Cloudflare ingress on the origin host."""
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+ORIGIN = "http://127.0.0.1:8080"
+CONFIG = Path("/etc/cloudflared/config.yml")
+
+def vhost(host):
+    return f"""server {{
+    listen 127.0.0.1:8080;
+    server_name {host};
+    client_max_body_size 64k;
+    location / {{
+        proxy_pass http://127.0.0.1:4328;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 90s;
+    }}
+}}
+"""
+
+
+def with_route(original, host):
+    block = (
+        f"  - hostname: {host}\n"
+        f"    service: {ORIGIN}\n"
+    )
+    if host in original:
+        if block in original and original.count(host) == 1:
+            return original
+        raise SystemExit("Existing hostname rule differs. Review it before continuing.")
+    catchall = list(re.finditer(r"^  - service: http_status:404\s*$", original, re.M))
+    if len(catchall) != 1:
+        raise SystemExit("Cannot identify the tunnel's final catch-all rule.")
+    start = catchall[0].start()
+    return original[:start] + block + original[start:]
+
+
+def replace(path, content, mode):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as file:
+            os.fchmod(file.fileno(), mode)
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def run(*command):
+    subprocess.run(command, check=True)
+
+
+def install(host):
+    SITE = Path("/etc/nginx/sites-available") / host
+    LINK = Path("/etc/nginx/sites-enabled") / host
+    VHOST = vhost(host)
+    old = CONFIG.read_text()
+    new = with_route(old, host)
+    oldmode = CONFIG.stat().st_mode & 0o777
+    if SITE.is_symlink() or (SITE.exists() and SITE.read_text() != VHOST):
+        raise SystemExit(f"Existing {SITE} differs. Review before continuing.")
+    if os.path.lexists(LINK) and (not LINK.is_symlink() or LINK.resolve() != SITE):
+        raise SystemExit(f"Existing {LINK} points elsewhere.")
+
+    run("curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "http://127.0.0.1:4328/ready")
+    changed_site = not SITE.exists()
+    changed_link = not LINK.is_symlink()
+    tunnel_updated = nginx_reloaded = False
+    try:
+        if changed_site:
+            replace(SITE, VHOST, 0o644)
+        if changed_link:
+            LINK.symlink_to(SITE)
+        run("nginx", "-t")
+        if changed_site or changed_link:
+            run("systemctl", "reload", "nginx")
+            nginx_reloaded = True
+        run("curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "-H", f"Host: {host}", f"{ORIGIN}/ready")
+        if new != old:
+            if CONFIG.read_text() != old:
+                raise RuntimeError("Tunnel config changed during installation")
+            replace(CONFIG, new, oldmode)
+            tunnel_updated = True
+            run("cloudflared", "tunnel", "--config", str(CONFIG), "ingress", "validate")
+            run("systemctl", "restart", "cloudflared")
+        run("systemctl", "is-active", "cloudflared")
+    except BaseException:
+        if tunnel_updated and CONFIG.read_text() == new:
+            replace(CONFIG, old, oldmode)
+            subprocess.run(["systemctl", "restart", "cloudflared"])
+        if changed_link:
+            LINK.unlink(missing_ok=True)
+        if changed_site:
+            SITE.unlink(missing_ok=True)
+        if nginx_reloaded:
+            subprocess.run(["systemctl", "reload", "nginx"])
+        raise
+    print(f"Routing ready for {host}. Add the DNS route to the matching tunnel.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hostname", required=True)
+    host = parser.parse_args().hostname
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.impl1113\.dev", host):
+        parser.error("Expected one lowercase DNS label under impl1113.dev")
+    if os.getuid() != 0:
+        sys.exit("Run this reviewed script on the origin host with sudo python3.")
+    with open("/run/lock/arlo-relay-routing.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        install(host)

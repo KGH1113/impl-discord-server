@@ -1,0 +1,197 @@
+import { Database } from "bun:sqlite";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
+const FIVE_MINUTES = 5 * 60_000;
+const LEASE_MS = 2 * 60_000;
+const RETRY_DELAY_MS = 60_000;
+const RETENTION_MS = 30 * 24 * 60 * 60_000;
+
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+/** The adapter has positive evidence its initial attempt did not create a Discord message. */
+export class PostNotSentError extends HttpError {}
+
+export interface Question {
+  id: string;
+  channelId: string;
+  authorId: string;
+  question: string;
+}
+
+export interface PostInput {
+  requestId: string;
+  channelId: string;
+  answer: string;
+  reconcileOnly: boolean;
+  escalate?: boolean;
+}
+
+type Pending = { request_id: string; channel_id: string; author_id: string; question: string; answer_to_retry?: string; escalate?: boolean };
+type Receipt = { request_id: string; question: string; answer: string; message_url: string };
+type Claim = { postedUrl: string } | { channelId: string; token: string; reconcileOnly: boolean };
+
+function pageSize(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new HttpError(400, "limit must be an integer from 1 to 100");
+  }
+  return limit;
+}
+
+export class Queue {
+  private readonly db: Database;
+
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new Database(path, { create: true, strict: true });
+    this.db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS questions (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL,
+        author_id TEXT,
+        question TEXT,
+        created_at INTEGER NOT NULL,
+        ready_at INTEGER NOT NULL,
+        answer TEXT,
+        answer_hash TEXT,
+        escalate INTEGER NOT NULL DEFAULT 0 CHECK(escalate IN (0, 1)),
+        lease_token TEXT,
+        lease_until INTEGER NOT NULL DEFAULT 0,
+        message_url TEXT,
+        posted_at INTEGER,
+        acknowledged_at INTEGER
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS questions_by_author ON questions(author_id, created_at);
+      CREATE INDEX IF NOT EXISTS questions_pending ON questions(ready_at, created_at)
+        WHERE message_url IS NULL;
+      CREATE INDEX IF NOT EXISTS questions_unreported ON questions(posted_at)
+        WHERE message_url IS NOT NULL AND acknowledged_at IS NULL;
+    `);
+    this.db.transaction(() => {
+      const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(questions)").all();
+      if (!columns.some(column => column.name === "escalate")) {
+        this.db.exec("ALTER TABLE questions ADD COLUMN escalate INTEGER NOT NULL DEFAULT 0 CHECK(escalate IN (0, 1))");
+      }
+    }).immediate();
+  }
+
+  enqueue(input: Question, now = Date.now()): "queued" | "duplicate" | "limited" {
+    return this.db.transaction(() => {
+      if (this.db.query("SELECT 1 FROM questions WHERE id = ?").get(input.id)) return "duplicate" as const;
+      const recent = this.db.query(`
+        SELECT id FROM questions WHERE author_id = ? AND created_at > ? LIMIT 3
+      `).all(input.authorId, now - FIVE_MINUTES);
+      if (recent.length >= 3) return "limited" as const;
+      this.db.query(`
+        INSERT INTO questions (id, channel_id, author_id, question, created_at, ready_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(input.id, input.channelId, input.authorId, input.question, now, now);
+      return "queued" as const;
+    }).immediate();
+  }
+
+  pending(limit = 3): Pending[] {
+    const now = Date.now();
+    const rows = this.db.query<{
+      request_id: string; channel_id: string; author_id: string; question: string; answer: string | null; escalate: number;
+    }, [number, number, number]>(`
+      SELECT id AS request_id, channel_id, author_id, question, answer, escalate FROM questions
+      WHERE message_url IS NULL AND ready_at <= ? AND lease_until <= ?
+      ORDER BY ready_at, created_at, id LIMIT ?
+    `).all(now, now, pageSize(limit));
+    return rows.map(({ answer, escalate, ...question }) =>
+      answer === null ? question : { ...question, answer_to_retry: answer, escalate: Boolean(escalate) });
+  }
+
+  private claim(id: string, answer: string, hash: string, escalate: boolean): Claim {
+    return this.db.transaction((): Claim => {
+      const now = Date.now();
+      const row = this.db.query<{
+        channel_id: string; answer_hash: string | null; escalate: number; lease_until: number; message_url: string | null;
+      }, [string]>("SELECT channel_id, answer_hash, escalate, lease_until, message_url FROM questions WHERE id = ?").get(id);
+      if (!row) throw new HttpError(404, "Unknown request");
+      if (row.answer_hash !== null && (row.answer_hash !== hash || Boolean(row.escalate) !== escalate)) {
+        throw new HttpError(409, "Answer or escalation differs from first attempt");
+      }
+      if (row.message_url !== null) return { postedUrl: row.message_url };
+      if (row.lease_until > now) throw new HttpError(409, "This reply is already in progress");
+      const active = this.db.query("SELECT id FROM questions WHERE message_url IS NULL AND lease_until > ? LIMIT 3").all(now);
+      if (active.length >= 3) throw new HttpError(429, "Too many replies in progress");
+      const token = randomUUID();
+      this.db.query(`
+        UPDATE questions SET answer = ?, answer_hash = ?, escalate = ?, lease_token = ?, lease_until = ?
+        WHERE id = ?
+      `).run(answer, hash, Number(escalate), token, now + LEASE_MS, id);
+      return { token, channelId: row.channel_id, reconcileOnly: row.answer_hash !== null };
+    }).immediate();
+  }
+
+  async reply(id: string, answer: string, poster: (input: PostInput) => Promise<string>, escalate = false): Promise<{ message_url: string }> {
+    if (!answer.trim() || answer.length > 2000) throw new HttpError(400, "Answer must contain 1–2000 characters");
+    // Preserve pre-escalation answer hashes for previously stored receipts.
+    const hash = createHash("sha256").update(escalate ? "escalate\0" + answer : answer).digest("hex");
+    const claim = this.claim(id, answer, hash, escalate);
+    if ("postedUrl" in claim) return { message_url: claim.postedUrl };
+    let url: string;
+    try {
+      url = await poster({ requestId: id, channelId: claim.channelId, answer, reconcileOnly: claim.reconcileOnly, escalate });
+      if (!url) throw new Error("Missing Discord receipt");
+    } catch (error) {
+      // An interrupted HTTP response may mean Discord already published the message.
+      // Only positively rejected first attempts may become sendable again.
+      if (error instanceof PostNotSentError && !claim.reconcileOnly) {
+        this.db.query(`
+          UPDATE questions SET lease_token = NULL, lease_until = 0, ready_at = ?, answer = NULL, answer_hash = NULL
+          WHERE id = ? AND lease_token = ?
+        `).run(Date.now() + RETRY_DELAY_MS, id, claim.token);
+      } else {
+        this.db.query(`
+          UPDATE questions SET lease_token = NULL, lease_until = 0, ready_at = ? WHERE id = ? AND lease_token = ?
+        `).run(Date.now() + RETRY_DELAY_MS, id, claim.token);
+      }
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(503, "Discord delivery could not be confirmed. Retry the same answer.");
+    }
+    const saved = this.db.query(`
+      UPDATE questions SET message_url = ?, posted_at = ?, lease_token = NULL, lease_until = 0
+      WHERE id = ? AND lease_token = ?
+    `).run(url, Date.now(), id, claim.token);
+    if (saved.changes === 0) throw new HttpError(409, "Reply ownership changed. Retry the same answer.");
+    return { message_url: url };
+  }
+
+  unreported(limit = 20): Receipt[] {
+    return this.db.query<Receipt, [number]>(`
+      SELECT id AS request_id, question, answer, message_url FROM questions
+      WHERE message_url IS NOT NULL AND acknowledged_at IS NULL
+      ORDER BY posted_at, id LIMIT ?
+    `).all(pageSize(limit));
+  }
+
+  acknowledge(id: string): { request_id: string; acknowledged: true } {
+    const saved = this.db.query(`
+      UPDATE questions SET acknowledged_at = COALESCE(acknowledged_at, ?) WHERE id = ? AND message_url IS NOT NULL
+    `).run(Date.now(), id);
+    if (saved.changes === 0) throw new HttpError(404, "No published receipt for this request");
+    return { request_id: id, acknowledged: true };
+  }
+
+  cleanup(now = Date.now()): number {
+    return this.db.query(`
+      UPDATE questions SET question = NULL, answer = NULL, author_id = NULL
+      WHERE acknowledged_at <= ? AND question IS NOT NULL
+    `).run(now - RETENTION_MS).changes;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

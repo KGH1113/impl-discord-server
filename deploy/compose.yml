@@ -1,0 +1,32 @@
+services:
+  relay:
+    image: "${RELAY_IMAGE:?Set RELAY_IMAGE to the verified release image}"
+    pull_policy: never
+    init: true
+    user: "${RELAY_UID:?}:${RELAY_GID:?}"
+    env_file:
+      - path: "${HOME}/.config/arlo-relay/service.env"
+        format: raw
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4328"
+      DATABASE_PATH: /data/relay.sqlite
+    ports:
+      - "127.0.0.1:4328:4328"
+    volumes:
+      - type: bind
+        source: "${HOME}/.local/state/arlo-relay"
+        target: /data
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"

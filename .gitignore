@@ -1,0 +1,14 @@
+/node_modules/
+/.codex/
+/.DS_Store
+/deploy/__pycache__/
+*.env
+*.pem
+*.key
+/.env
+/.env.*
+!/.env.example
+/var/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
