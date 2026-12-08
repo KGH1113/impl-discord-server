@@ -3,7 +3,7 @@ import { announcementsRoute } from "./modules/announcements/announcements.route"
 import { searchRoute } from "./modules/search/search.route";
 import { HttpError } from "./modules/support/queue.service";
 import { supportRoute } from "./modules/support/support.route";
-import { createRelayAccess, RELAY_BODY_LIMIT, RELEASE_BODY_LIMIT } from "./plugins/relay-access.plugin";
+import { createRelayAccess, RELAY_BODY_LIMIT, WEBHOOK_BODY_LIMIT } from "./plugins/relay-access.plugin";
 
 type Dependencies = {
   token: string;
@@ -16,12 +16,17 @@ type Dependencies = {
   publish: Parameters<typeof announcementsRoute>[0];
 };
 
-export function createApp(deps: Dependencies, releasesApp?: Pick<Elysia, "handle">) {
+type WebhookApp = Pick<Elysia, "handle">;
+
+export function createApp(deps: Dependencies, releasesApp?: WebhookApp, activityApp?: WebhookApp) {
+  const webhooks = new Map<string, WebhookApp>();
+  if (releasesApp) webhooks.set("/github/releases", releasesApp);
+  if (activityApp) webhooks.set("/github/activity", activityApp);
   const app = new Elysia({
     strictPath: true,
-    serve: { maxRequestBodySize: releasesApp ? RELEASE_BODY_LIMIT : RELAY_BODY_LIMIT, idleTimeout: 60 }
+    serve: { maxRequestBodySize: webhooks.size ? WEBHOOK_BODY_LIMIT : RELAY_BODY_LIMIT, idleTimeout: 60 }
   })
-    .use(createRelayAccess(deps.token, deps.ownerToken, !!releasesApp, deps.testAccess))
+    .use(createRelayAccess(deps.token, deps.ownerToken, new Set(webhooks.keys()), deps.testAccess))
     .onError(({ code, error, set }) => {
       if (error instanceof HttpError) {
         set.status = error.status;
@@ -44,8 +49,8 @@ export function createApp(deps: Dependencies, releasesApp?: Pick<Elysia, "handle
     .use(supportRoute(deps.queue, deps.post))
     .use(searchRoute(deps.search))
     .use(announcementsRoute(deps.publish));
-  if (releasesApp) {
-    app.post("/github/releases", ({ request }) => releasesApp.handle(request), { parse: "none" });
+  for (const [path, webhook] of webhooks) {
+    app.post(path, ({ request }) => webhook.handle(request), { parse: "none" });
   }
   return app;
 }

@@ -8,7 +8,7 @@ const owner = "o".repeat(48);
 const id = "1111111111111111111";
 const databases: Queue[] = [];
 afterEach(() => { databases.splice(0).forEach(db => db.close()); });
-function fixture(releasesApp?: Pick<Elysia, "handle">) {
+function fixture(releasesApp?: Pick<Elysia, "handle">, activityApp?: Pick<Elysia, "handle">) {
   const queue = new Queue(":memory:");
   databases.push(queue);
   const posts: string[] = [];
@@ -18,7 +18,7 @@ function fixture(releasesApp?: Pick<Elysia, "handle">) {
     post: async input => { posts.push(input.answer); return url; },
     publish: async () => ({ message_url: url }),
     search: async (scope, query) => ({ scope, query })
-  }, releasesApp);
+  }, releasesApp, activityApp);
   function request(path: string, credential?: string, body?: unknown) {
     const headers = new Headers();
     if (credential) headers.set("Authorization", "Bearer " + credential);
@@ -90,6 +90,21 @@ test("only exact POST /github/releases reaches the independent raw-body handler"
   expect((await fixture().request("/github/releases", owner, {})).status).toBe(404);
   const signedOnly = new Request("https://example.test/pending", { headers: { "x-hub-signature-256": "test-signature" } });
   expect((await app.handle(signedOnly)).status).toBe(401);
+});
+
+test("only enabled GitHub endpoints receive the original POST body", async () => {
+  const activity = { handle: async (req: Request) => new Response(await req.text(), { status: 202 }) };
+  const { app, request } = fixture(undefined, activity);
+  const original = '  {"action":"opened"}\n';
+  const response = await app.handle(new Request("http://localhost/github/activity", {
+    method: "POST", headers: { "content-type": "application/json" }, body: original
+  }));
+  expect(response.status).toBe(202);
+  expect(await response.text()).toBe(original);
+  expect((await request("/github/releases", owner, {})).status).toBe(404);
+  expect((await request("/github/activity/", undefined, {})).status).toBe(404);
+  expect((await request("/github/activity")).status).toBe(404);
+  expect((await request("/pending")).status).toBe(401);
 });
 
 test("enabling the webhook preserves relay size limits, including streamed JSON", async () => {

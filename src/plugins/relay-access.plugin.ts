@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Elysia } from "elysia";
 
 export const RELAY_BODY_LIMIT = 24_576;
-export const RELEASE_BODY_LIMIT = 4 * 1024 * 1024;
+export const WEBHOOK_BODY_LIMIT = 4 * 1024 * 1024;
 const protectedPaths = new Set(["/announce", "/pending", "/reply", "/unreported", "/ack", "/search"]);
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
@@ -29,7 +29,7 @@ async function relayBodyTooLarge(request: Request) {
   }
 }
 
-export function createRelayAccess(token: string, ownerToken: string | undefined, releasesEnabled: boolean,
+export function createRelayAccess(token: string, ownerToken: string | undefined, webhookPaths: ReadonlySet<string>,
   testAccess?: (request: Request) => Promise<Response>) {
   const worker = digest(token);
   const owner = ownerToken ? digest(ownerToken) : undefined;
@@ -47,10 +47,9 @@ export function createRelayAccess(token: string, ownerToken: string | undefined,
     set.headers["cache-control"] = "private, no-store";
     set.headers["x-content-type-options"] = "nosniff";
     if (path === "/health" || path === "/ready") return;
-    if (releasesEnabled && path === "/github/releases" && request.method === "POST") {
-      // The isolated release app verifies HMAC over the original bytes and
-      // checks its own streaming limit. Never parse or clone that body here.
-      if (Number(request.headers.get("content-length")) > RELEASE_BODY_LIMIT) {
+    if (request.method === "POST" && webhookPaths.has(path)) {
+      // Each webhook verifies its own HMAC over the original bytes.
+      if (Number(request.headers.get("content-length")) > WEBHOOK_BODY_LIMIT) {
         set.status = 413;
         return { error: "Request body too large" };
       }

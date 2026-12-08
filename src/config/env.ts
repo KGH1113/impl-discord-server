@@ -35,17 +35,22 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!discord.helpForumId && !discord.channelIds.length) throw new Error("Configure an intake channel");
   if (discord.pingRoleIds.includes(discord.guildId)) throw new Error("Invalid ping role: everyone");
   const databasePath = resolve(env.DATABASE_PATH ?? "var/relay.sqlite");
-  const secret = env.GITHUB_RELEASE_SECRET?.trim();
-  const webhookUrl = env.DISCORD_RELEASE_WEBHOOK_URL?.trim();
-  if (Boolean(secret) !== Boolean(webhookUrl)) {
-    throw new Error("Configure both GITHUB_RELEASE_SECRET and DISCORD_RELEASE_WEBHOOK_URL to enable releases");
+  function webhookConfig(key: string, urlKey: string, file: string) {
+    const secret = env[key]?.trim();
+    const webhookUrl = env[urlKey]?.trim();
+    if (!secret && !webhookUrl) return undefined;
+    if (!secret || !webhookUrl) throw new Error(`Configure both ${key} and ${urlKey}`);
+    const path = join(dirname(databasePath), file);
+    if (path === databasePath) throw new Error("Webhook and relay databases must be distinct");
+    return { secret, webhookUrl, databasePath: path };
   }
-  const githubReleases = secret && webhookUrl
-    ? { secret, webhookUrl, databasePath: join(dirname(databasePath), "github-releases.sqlite") }
-    : undefined;
-  if (githubReleases?.databasePath === databasePath) throw new Error("Release and relay databases must be distinct");
+  const githubReleases = webhookConfig("GITHUB_RELEASE_SECRET", "DISCORD_RELEASE_WEBHOOK_URL", "github-releases.sqlite");
+  const githubActivity = webhookConfig("GITHUB_ACTIVITY_SECRET", "DISCORD_ACTIVITY_WEBHOOK_URL", "github-activity.sqlite");
+  if (githubActivity && githubReleases && githubActivity.secret === githubReleases.secret) {
+    throw new Error("Use distinct signing secrets for activity and release webhooks");
+  }
   return {
-    token, ownerToken, discord, port, host: env.HOST ?? "127.0.0.1", databasePath, githubReleases
+    token, ownerToken, discord, port, host: env.HOST ?? "127.0.0.1", databasePath, githubReleases, githubActivity
   };
 }
 export type Config = ReturnType<typeof loadConfig>;

@@ -18,7 +18,7 @@ CONFIG = Path("/etc/cloudflared/config.yml")
 NGINX = Path("/etc/nginx")
 
 
-def vhost(host, *, release_route=True):
+def vhost(host, webhook_paths=("/github/releases", "/github/activity")):
     proxy = """        proxy_pass http://127.0.0.1:4328;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -26,16 +26,16 @@ def vhost(host, *, release_route=True):
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 90s;"""
-    release = f"""    location = /github/releases {{
+    locations = "".join(f"""    location = {path} {{
         client_max_body_size 4m;
 {proxy}
     }}
-""" if release_route else ""
+""" for path in webhook_paths)
     return f"""server {{
     listen 127.0.0.1:8080;
     server_name {host};
     client_max_body_size 64k;
-{release}    location / {{
+{locations}    location / {{
 {proxy}
     }}
 }}
@@ -109,7 +109,8 @@ def install(host):
     if SITE.is_symlink() or (SITE.exists() and not SITE.is_file()):
         raise SystemExit(f"Expected a regular vhost file at {SITE}.")
     previous = SITE.read_bytes() if SITE.exists() else None
-    if previous not in (None, VHOST.encode(), vhost(host, release_route=False).encode()):
+    known_templates = (VHOST, vhost(host, ("/github/releases",)), vhost(host, ()))
+    if previous is not None and previous not in (template.encode() for template in known_templates):
         raise SystemExit(f"Existing {SITE} differs. Review before continuing.")
     site_mode = SITE.stat().st_mode & 0o777 if previous is not None else 0o644
     if os.path.lexists(LINK) and (not LINK.is_symlink() or LINK.resolve() != SITE):

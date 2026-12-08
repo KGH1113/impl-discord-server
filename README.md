@@ -37,6 +37,10 @@ GitHub의 **Recent Deliveries**에서 `ping`의 HTTP 200은 요청 서명, 저�
 
 동일한 저장소와 릴리즈 ID는 한 번만 게시한다. Discord가 속도 제한을 반환하면 서버가 지정된 시간 뒤에 재시도한다. 전송 중 연결이 끊어져 결과를 알 수 없으면 `unconfirmed`로 남긴다. 이 경우 실제 릴리즈 채널을 먼저 확인한다. GitHub에서 수신 자체가 실패한 이벤트는 원인을 해결한 다음 **Recent Deliveries → Redeliver**로 다시 보낼 수 있다.
 
+### GitHub 개발 활동 피드
+
+공개 저장소의 개발 활동은 `POST /github/activity`에서 수신한다. GitHub의 **Issues** 및 **Pull requests** 이벤트를 JSON으로 보내고, 홈서버에 `GITHUB_ACTIVITY_SECRET`과 `DISCORD_ACTIVITY_WEBHOOK_URL`을 설정한다. 위 릴리즈 저장소 5곳의 이슈 개설·종료와 병합된 PR만 `🔧ㅣgithub-feed`에 게시한다. 링크에는 저장소와 항목 번호가 들어가고, 사용자·역할 멘션은 모두 비활성화한다. 활동 피드의 수신 및 게시 기록은 별도 파일 `github-activity.sqlite`에 보관한다.
+
 ### 재시도와 검색 범위
 
 - 응답이 끊기면 **같은 접수 번호·답변·운영자 호출 여부**로 다시 요청한다. 이미 게시된 경우 같은 링크를 반환한다. `answer_to_retry`가 있으면 저장된 본문과 `escalate`를 그대로 사용한다.

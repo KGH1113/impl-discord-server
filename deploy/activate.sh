@@ -99,7 +99,7 @@ if systemctl --user cat "$unit" >/dev/null 2>&1; then
 fi
 trap rollback EXIT
 trap 'exit 1' HUP INT TERM
-for database in relay github-releases; do
+for database in relay github-releases github-activity; do
   [[ -f "$data/$database.sqlite" ]] || continue
   backup=$(mktemp "$base/backups/$database-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX.sqlite")
   sqlite3 "$data/$database.sqlite" ".backup '$backup'"

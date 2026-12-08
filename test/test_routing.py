@@ -19,7 +19,7 @@ class RouteMigrationTests(unittest.TestCase):
         self.link = root / "sites-enabled" / self.host
         self.site.parent.mkdir()
         self.link.parent.mkdir()
-        self.old = routing.vhost(self.host, release_route=False)
+        self.old = routing.vhost(self.host, ())
         self.site.write_text(self.old)
         self.site.chmod(0o640)
         self.link.symlink_to(self.site)
@@ -36,7 +36,8 @@ class RouteMigrationTests(unittest.TestCase):
         routing.install(self.host)
         new = self.site.read_text()
         self.assertIn("location = /github/releases {\n        client_max_body_size 4m;", new)
-        self.assertEqual(new.count("client_max_body_size 4m;"), 1)
+        self.assertIn("location = /github/activity {\n        client_max_body_size 4m;", new)
+        self.assertEqual(new.count("client_max_body_size 4m;"), 2)
         self.assertIn("client_max_body_size 64k;", new)
         self.assertEqual(self.site.stat().st_mode & 0o777, 0o640)
         self.assertEqual(routing.CONFIG.read_text(), self.ingress)
@@ -45,6 +46,13 @@ class RouteMigrationTests(unittest.TestCase):
         self.run.reset_mock()
         routing.install(self.host)
         self.assertNotIn(call("systemctl", "reload", "nginx"), self.run.call_args_list)
+
+    def test_upgrades_release_only_config(self):
+        self.site.write_text(routing.vhost(self.host, ("/github/releases",)))
+        routing.install(self.host)
+        self.assertEqual(self.site.read_text(), routing.vhost(self.host))
+        self.assertIn(call("systemctl", "reload", "nginx"), self.run.call_args_list)
+        self.assertNotIn(call("systemctl", "restart", "cloudflared"), self.run.call_args_list)
 
     def test_failure_after_reload_restores_previous_config(self):
         self.origin.side_effect = RuntimeError("origin unavailable")

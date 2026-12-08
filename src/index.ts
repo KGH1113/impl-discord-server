@@ -4,6 +4,7 @@ import { loadConfig } from "./config/env";
 import { createDiscord } from "./integrations/discord/client";
 import { createAnnouncements } from "./modules/announcements/announcements.service";
 import { createGithubReleasesModule } from "./modules/github-releases/github-releases.route";
+import { createGithubActivityModule } from "./modules/github-activity/github-activity.route";
 import { createSearch } from "./modules/search/search.service";
 import { Queue } from "./modules/support/queue.service";
 import { createTestAccess } from "./modules/test-access/test-access";
@@ -15,6 +16,7 @@ export async function startDaemon() {
   const discord = createDiscord(config.discord, queue);
   const announcements = createAnnouncements(config, discord.client);
   const releases = config.githubReleases ? createGithubReleasesModule(config.githubReleases) : undefined;
+  const activity = config.githubActivity ? createGithubActivityModule(config.githubActivity) : undefined;
   const app = createApp({
     token: config.token, ownerToken: config.ownerToken, queue,
     testAccess: createTestAccess(queue, discord.post, {
@@ -22,7 +24,7 @@ export async function startDaemon() {
     }),
     ready: discord.ready, post: discord.post,
     search: createSearch(discord.client, config.discord), publish: announcements.publish
-  }, releases?.app);
+  }, releases?.app, activity?.app);
   queue.cleanup();
   const cleanup = setInterval(() => {
     try { queue.cleanup(); } catch { console.error("SQLite retention cleanup failed"); }
@@ -37,7 +39,7 @@ export async function startDaemon() {
       if (app.server) await app.stop(false);
     } finally {
       try {
-        await releases?.close();
+        await Promise.all([releases?.close(), activity?.close()]);
       } finally {
         try {
           await discord.stop();
