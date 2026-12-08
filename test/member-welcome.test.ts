@@ -1,15 +1,16 @@
 import { EventEmitter } from "node:events";
 import { expect, test } from "bun:test";
 import {
-  ChannelType, Collection, Events, OverwriteType, PermissionFlagsBits, PermissionsBitField,
+  ChannelType, Collection, Events, GatewayIntentBits, OverwriteType, Partials, PermissionFlagsBits, PermissionsBitField,
   type Client, type GuildMember, type TextChannel,
 } from "discord.js";
-import { bindMemberWelcome, estimatedInviter, memberCard, privateJoinLog } from "../src/integrations/discord/member-welcome";
+import { bindMemberWelcome, estimatedInviter, memberCard, privateJoinLog, publicMemberChannel } from "../src/integrations/discord/member-welcome";
 import { createDiscord } from "../src/integrations/discord/client";
-import { GatewayIntentBits } from "discord.js";
 
 const config = { guildId: "guild", ownerId: "owner", botId: "bot", joinLogChannelId: "logs" };
+const publicConfig = { ...config, memberActivityChannelId: "public" };
 const view = PermissionFlagsBits.ViewChannel;
+const history = PermissionFlagsBits.ReadMessageHistory;
 const permissions = (bits: bigint) => new PermissionsBitField(bits);
 function logRoom(allowedId?: string, type = OverwriteType.Member, hide = true) {
   const rules = new Collection([["guild", { id: "guild", type: OverwriteType.Role, deny: permissions(hide ? view : 0n), allow: permissions(0n) }]]);
@@ -30,6 +31,23 @@ test("private log requires the expected channel, owner, everyone deny and no ext
   expect(valid(logRoom("subscribers", OverwriteType.Role))).toBe(false);
   expect(valid(logRoom(undefined, OverwriteType.Role, false))).toBe(false);
   expect(valid({ ...logRoom(), id: "another" })).toBe(false);
+});
+
+function publicRoom(bits = view | history) {
+  const everyone = { id: "guild" };
+  return {
+    id: "public", guildId: "guild", type: ChannelType.GuildText, guild: { roles: { everyone } },
+    permissionsFor: (role: typeof everyone) => permissions(role === everyone ? bits : 0n),
+  };
+}
+
+test("public cards require both everyone read permissions in the exact configured server and channel", () => {
+  const valid = (room: ReturnType<typeof publicRoom>) => publicMemberChannel(room as unknown as TextChannel, publicConfig);
+  expect(valid(publicRoom())).toBe(true);
+  expect(valid(publicRoom(view))).toBe(false);
+  expect(valid(publicRoom(history))).toBe(false);
+  expect(valid({ ...publicRoom(), guildId: "other" })).toBe(false);
+  expect(valid({ ...publicRoom(), id: "logs" })).toBe(false);
 });
 
 test("invite attribution requires one increment on an otherwise unchanged complete invite set", () => {
@@ -54,15 +72,15 @@ const member = {
   displayAvatarURL: () => "https://cdn.discordapp.com/avatars/123456789123456789/avatar.png",
 };
 test("card has actual account and join timestamps, a count not an ordinal, and silent mentions", () => {
-  const data = memberCard(member as unknown as GuildMember, 8, "123");
+  const data = memberCard(member as unknown as GuildMember, 8, { kind: "join", inviterId: "123" });
   expect(data.allowedMentions).toEqual({ parse: [], repliedUser: false });
   expect(data.embeds[0]!.fields.map(f => f.value)).toEqual([
     "<@123456789123456789> · @\u200beveryone", "<t:1780000123:F> · <t:1780000123:R>",
     "<t:1779999623:F> · <t:1779999623:R>", "<@123> · 초대 사용 횟수 기준 추정",
   ]);
-  expect(data.embeds[0]!.footer.text).toContain("8명");
-  expect(data.nonce).toBe(memberCard(member as unknown as GuildMember, 8).nonce);
-  expect(data.nonce).not.toBe(memberCard({ ...member, joinedTimestamp: joinedAt + 1000 } as unknown as GuildMember, 8).nonce);
+  expect(data.embeds[0]!.title).toBe("멤버 입장 · 현재 8명");
+  expect(data.nonce).toBe(memberCard(member as unknown as GuildMember, 8, { kind: "join" }).nonce);
+  expect(data.nonce).not.toBe(memberCard({ ...member, joinedTimestamp: joinedAt + 1000 } as unknown as GuildMember, 8, { kind: "join" }).nonce);
 });
 
 test("simultaneous genuine joins produce separate private cards without guessed inviters", async () => {
@@ -81,6 +99,7 @@ test("simultaneous genuine joins produce separate private cards without guessed 
   });
   const stop = bindMemberWelcome(events as unknown as Client, config);
   try {
+    expect(events.listenerCount(Events.GuildMemberRemove)).toBe(0);
     events.emit(Events.ClientReady);
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(sent).toHaveLength(0);
@@ -95,13 +114,48 @@ test("simultaneous genuine joins produce separate private cards without guessed 
   expect(events.listenerCount(Events.GuildMemberAdd)).toBe(0);
 });
 
-test("Server Members intent is requested only for a configured join log", async () => {
-  for (const enabled of [false, true]) {
-    const relay = createDiscord({ ...config, joinLogChannelId: enabled ? "logs" : undefined,
+test("public joins and immediate leaves go to one destination in order, including partial members", async () => {
+  const sent: ReturnType<typeof memberCard>[] = [];
+  const destinations: string[] = [];
+  let complete!: () => void;
+  const done = new Promise<void>(resolve => { complete = resolve; });
+  const room = { ...publicRoom(), send: async (card: ReturnType<typeof memberCard>) => {
+    sent.push(card);
+    if (sent.length === 2) complete();
+  } };
+  const events = Object.assign(new EventEmitter(), {
+    user: { id: "bot" }, channels: { fetch: async (id: string) => { destinations.push(id); return room; } },
+  });
+  const stop = bindMemberWelcome(events as unknown as Client, publicConfig);
+  try {
+    events.emit(Events.GuildMemberAdd, member);
+    events.emit(Events.GuildMemberRemove, { ...member, joinedTimestamp: null, guild: { ...member.guild, memberCount: 7 } });
+    await done;
+    const [arrival, departure] = sent;
+    expect(destinations).toEqual(["public", "public"]);
+    expect(arrival!.embeds[0]!.title).toBe("멤버 입장 · 현재 8명");
+    const embed = departure!.embeds[0]!;
+    expect(embed.title).toBe("멤버 퇴장 · 현재 7명");
+    expect(embed.thumbnail.url).toBe(member.displayAvatarURL());
+    expect(embed.fields.map(f => f.name)).toEqual(["멤버", "서버에 입장한 시간", "서버를 떠난 시간", "계정 생성일"]);
+    expect(embed.fields[1]!.value).toBe("확인 불가");
+    expect(embed.fields[2]!.value).toMatch(/^<t:\d+:F> · <t:\d+:R>$/);
+    expect(departure!.allowedMentions).toEqual({ parse: [], repliedUser: false });
+    expect(departure!.nonce).not.toBe(arrival!.nonce);
+  } finally {
+    await stop();
+  }
+  expect(events.listenerCount(Events.GuildMemberRemove)).toBe(0);
+});
+
+test("member intent follows either destination and partial member events are enabled for public cards only", async () => {
+  for (const [joinLogChannelId, memberActivityChannelId] of [[undefined, undefined], ["logs", undefined], [undefined, "public"], ["logs", "public"]]) {
+    const relay = createDiscord({ ...config, joinLogChannelId, memberActivityChannelId,
       token: "fixture", channelIds: [], helpForumIds: [] }, {
       enqueue() { return "queued"; }, nextReactions: () => [], markReaction() {}, deferReaction() {},
     });
-    expect(relay.client.options.intents.has(GatewayIntentBits.GuildMembers)).toBe(enabled);
+    expect(relay.client.options.intents.has(GatewayIntentBits.GuildMembers)).toBe(Boolean(joinLogChannelId || memberActivityChannelId));
+    expect(relay.client.options.partials?.includes(Partials.GuildMember)).toBe(Boolean(memberActivityChannelId));
     await relay.stop();
   }
 });
