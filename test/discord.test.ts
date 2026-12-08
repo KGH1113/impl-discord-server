@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { ChannelType, Events, type Client, type GuildTextBasedChannel } from "discord.js";
+import { ChannelType, Events, MessageType, type Client, type GuildTextBasedChannel, type Message } from "discord.js";
 import { allowsRoom, createDiscord, isReceipt, questionText, replyBody } from "../src/integrations/discord/client";
+import { Queue } from "../src/modules/support/queue.service";
 
 const config = {
   guildId: "100000000000000001", botId: "200000000000000002", ownerId: "800000000000000008", token: "unused",
@@ -61,6 +62,71 @@ test("escalation can only ping the configured owner and retains the entire answe
   expect(report.content).toBe(`<@${config.ownerId}>`);
   expect(report.embeds[0]?.description).toBe(answer);
   expect(report.allowed_mentions).toEqual({ parse: [], replied_user: false, users: [config.ownerId] });
+});
+
+test("the gateway queues one member follow-up to a verified Arlo answer in a public help thread", async () => {
+  const queue = new Queue(":memory:");
+  const relay = createDiscord(config, {
+    enqueue: input => queue.enqueue(input), nextReactions: () => [], markReaction() {}, deferReaction() {},
+  });
+  const { client } = relay;
+  Object.defineProperty(client, "user", { configurable: true, value: { id: config.botId } });
+  spyOn(client.guilds.cache, "has").mockReturnValue(true);
+  spyOn(client, "login").mockImplementation(async () => {
+    client.emit(Events.ClientReady, client as Client<true>);
+    return "unused";
+  });
+  const forum = { type: ChannelType.GuildForum, nsfw: false, guild: { roles: { everyone: {} } },
+    permissionsFor: () => ({ has: () => true }) };
+  const channel = { ...thread, parent: forum, name: "Playback", isThread: () => true };
+  const member = { id: "700000000000000001", bot: false };
+  const original = { id: question.messageId, channel_id: thread.id, author: member, content: "Playback skips." };
+  const receipt = { id: "700000000000000002", channel_id: thread.id, author: { id: config.botId, bot: true },
+    type: MessageType.Reply, content: "Which version?", embeds: [{ footer: { text: `Arlo · ${original.id}` } }],
+    message_reference: { channel_id: thread.id, guild_id: config.guildId, message_id: original.id } };
+  const follow = { client, channel, inGuild: () => true, id: "700000000000000003", content: "Version 2",
+    author: member, attachments: { size: 0 }, mentions: { repliedUser: null }, type: MessageType.Reply,
+    reference: { messageId: receipt.id, channelId: thread.id, guildId: config.guildId } };
+  const get = spyOn(client.rest, "get");
+  async function emit(overrides: Record<string, unknown> = {}) {
+    client.emit(Events.MessageCreate, { ...follow, ...overrides } as unknown as Message<true>);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  await relay.start();
+  try {
+    await emit({ channel: { ...channel, parentId: "another-forum" } });
+    await emit({ channel: { ...channel, parent: { ...forum, permissionsFor: () => ({ has: () => false }) } } });
+    await emit({ reference: { ...follow.reference, channelId: "elsewhere" } });
+    await emit({ mentions: { repliedUser: member } });
+    await emit({ author: { ...member, bot: true } });
+    expect(get).not.toHaveBeenCalled();
+    for (const invalid of [
+      { ...receipt, author: { id: "another-bot", bot: true } }, { ...receipt, webhook_id: "webhook" },
+      { ...receipt, embeds: [] }, { ...receipt, channel_id: "another-room" },
+      { ...receipt, message_reference: { ...receipt.message_reference, message_id: follow.id } },
+    ]) {
+      get.mockResolvedValueOnce(invalid);
+      await emit();
+    }
+    expect(queue.pending()).toEqual([]);
+    get.mockImplementation(async route => route.endsWith("/" + original.id) ? original : receipt);
+    await emit();
+    await emit();
+    expect(queue.pending().map(q => [q.request_id, q.author_id, q.channel_id, JSON.parse(q.question)])).toEqual([
+      [follow.id, member.id, thread.id, { member_follow_up: "Version 2", quoted_public_context: {
+        previous_member_question: original.content, previous_arlo_answer: receipt.content,
+      } }],
+    ]);
+    get.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error("original question deleted"));
+    await emit({ id: "700000000000000004" });
+    expect(JSON.parse(queue.pending()[1]!.question).quoted_public_context).toEqual({ previous_arlo_answer: receipt.content });
+    get.mockRejectedValueOnce(new Error("referenced reply deleted"));
+    await emit({ id: "700000000000000005", content: `<@${config.botId}> Different question` });
+    expect(queue.pending()[2]!.question).toBe("Different question");
+  } finally {
+    await relay.stop();
+    queue.close();
+  }
 });
 
 test("a lost Discord response is reconciled from the original channel without a second send", async () => {

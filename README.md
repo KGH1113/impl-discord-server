@@ -4,7 +4,7 @@ IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기
 
 ## 질문 하나가 처리되는 과정
 
-1. Discord Gateway에서 지정한 채널의 봇 멘션 또는 도움 포럼의 새 게시물을 받는다. 질문은 SQLite에 기록한다. 사용자당 5분에 3건을 접수한다.
+1. Discord Gateway에서 지정한 채널의 봇 멘션과 도움 포럼의 새 게시물을 받는다. 공개 도움 글에서는 Arlo 답변에 Discord의 **답장**을 사용하면 멘션을 다시 입력하지 않아도 대화가 이어진다. 질문은 SQLite에 기록하며 사용자당 5분에 3건을 접수한다.
 2. Pickle 작업자가 5분마다 `GET /pending`을 조회한다. 작업자는 질문을 처리하기 직전에 `POST /processing`으로 맡는다. 동시에 최대 3건을 맡을 수 있고, 작업자가 응답하기 전에 중단되면 10분 뒤 다른 실행이 이어받는다.
 3. 작업자가 `POST /reply`로 답변하면 봇이 원래 메시지에 답글을 게시한다. 성공 응답의 `message_url`은 Discord가 반환한 메시지 ID에서 만든다.
 4. 작업자가 Pickle 개인 대화에 요약과 링크를 보낸 뒤 `POST /ack`로 기록한다. 재시작 시에는 `GET /unreported`에서 미보고 건을 가져온다. **폴링할 때는 대기 질문과 미보고 건을 모두 확인한다.** Discord 게시와 Pickle 알림은 서로 다른 작업이다. 같은 접수 번호로 알림을 중복 제거하고, 수신 사실을 실제로 확인한 뒤 승인해야 한다.
@@ -27,10 +27,16 @@ HTTP 조립은 `src/app.ts`, 실행·종료 처리는 `src/index.ts`, 환경 설
 | `POST /reply` | 작업자 | `{"request_id":"<Discord 메시지 ID>","answer":"답변","escalate":false}` → `{"message_url":"…"}`. 답변은 최대 2,000자다. `escalate:true`이면 지정된 운영자 한 명만 호출한다. |
 | `GET /unreported?limit=20` | 작업자 | `receipts[]`에서 답변, 질문, Discord 게시 링크를 복구한다. |
 | `POST /ack` | 작업자 | `{"request_id":"<Discord 메시지 ID>"}`. 이미 기록한 승인을 반복할 수 있다. |
-| `GET /search?scope=help&q=검색어` | 작업자·운영자 | 공개 도움 포럼에서 본문과 원문 링크를 찾는다. `scope=qna`는 공개 Q&A 포럼에서 서버 운영자가 작성한 답변만 반환한다. |
+| `GET /search?scope=help&q=검색어` | 작업자·운영자 | 공개 도움 포럼에서 본문과 원문 링크를 찾는다. `scope=qna`는 공개 Q&A의 질문 제목과 운영자의 답변 본문을 검색해 운영자가 직접 작성한 답변과 그 링크를 반환한다. |
 | `POST /announce` | 운영자 | `{"request_id":"<고유 키 8~64자>","text":"공지","role_id":"<선택한 역할 ID>"}`. 지정된 공지 채널에만 게시하며 구독 역할 하나를 선택할 수 있다. 키로는 영문·숫자·하이픈·밑줄을 쓴다. |
+| `POST /announcement-drafts` | 작업자 | Pickle 개인 채팅에서 요청한 공지를 준비한다. `request_id`, `text`와 선택 항목 `product`(구독 역할 이름)를 받는다. 운영자의 Discord DM에 본문과 호출할 역할, 게시·취소 버튼이 표시된다. |
+| `GET /announcement-drafts?request_id=…` | 작업자 | 해당 초안의 상태와 만료 시각을 반환한다. 게시됐다면 Discord 공지 링크가 포함된다. |
 
 일반 답변은 역할이나 `@everyone`을 호출할 수 없다. 공지용 역할 ID는 서버 설정의 허용 목록에서 검사한다. 답변 생성에 사용하는 GitHub 자격증명과 Pickle의 개인 대화는 중계 서버에서 관리하지 않는다. 공개 답변 작업에는 공개 저장소만 읽을 수 있는 별도 실행 환경을 사용한다.
+
+### Pickle에서 공지하기
+
+Pickle 개인 채팅에서 “TUFReplay 구독자에게 수동 업데이트 방법을 공지해 줘”처럼 요청할 수 있다. Arlo Bot이 보낸 Discord DM에서 본문과 역할을 확인하고 게시하면 공지 채널에 올라간다. 역할을 생략하면 역할 멘션 없이 게시한다. 자유 알림에는 `IMPL Pings`를 선택한다. 승인 대기 시간은 24시간이다.
 
 ### GitHub 릴리즈 알림
 

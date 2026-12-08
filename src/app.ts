@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import { announcementsRoute } from "./modules/announcements/announcements.route";
+import { announcementDraftsRoute } from "./modules/announcements/announcement-drafts.route";
 import { searchRoute } from "./modules/search/search.route";
 import { HttpError } from "./modules/support/queue.service";
 import { supportRoute } from "./modules/support/support.route";
@@ -15,6 +16,7 @@ type Dependencies = {
   post: Parameters<typeof supportRoute>[1];
   search: Parameters<typeof searchRoute>[0];
   publish: Parameters<typeof announcementsRoute>[0];
+  announcementDrafts?: Parameters<typeof announcementDraftsRoute>[0];
 };
 
 type WebhookApp = Pick<Elysia, "handle">;
@@ -50,6 +52,7 @@ export function createApp(deps: Dependencies, releasesApp?: WebhookApp, activity
     .use(supportRoute(deps.queue, deps.post))
     .use(searchRoute(deps.search))
     .use(announcementsRoute(deps.publish));
+  if (deps.announcementDrafts) app.use(announcementDraftsRoute(deps.announcementDrafts));
   for (const [path, webhook] of webhooks) {
     app.post(path, ({ request }) => webhook.handle(request), { parse: "none" });
   }

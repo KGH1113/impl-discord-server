@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Elysia } from "elysia";
 import { createHash } from "node:crypto";
 import { createApp } from "../src/app";
+import type { Draft } from "../src/modules/announcements/announcement-drafts.service";
 import { Queue } from "../src/modules/support/queue.service";
 
 const token = "s".repeat(48);
@@ -10,7 +11,8 @@ const pickleWorker = "arlo_worker_" + "k".repeat(43);
 const id = "1111111111111111111";
 const databases: Queue[] = [];
 afterEach(() => { databases.splice(0).forEach(db => db.close()); });
-function fixture(releasesApp?: Pick<Elysia, "handle">, activityApp?: Pick<Elysia, "handle">) {
+function fixture(releasesApp?: Pick<Elysia, "handle">, activityApp?: Pick<Elysia, "handle">,
+  announcementDrafts?: NonNullable<Parameters<typeof createApp>[0]["announcementDrafts"]>) {
   const queue = new Queue(":memory:");
   databases.push(queue);
   const posts: string[] = [];
@@ -18,6 +20,7 @@ function fixture(releasesApp?: Pick<Elysia, "handle">, activityApp?: Pick<Elysia
   const app = createApp({
     token, ownerToken: owner, pickleWorkerDigest: createHash("sha256").update(pickleWorker).digest("hex"),
     queue, ready: () => true,
+    ...(announcementDrafts && { announcementDrafts }),
     post: async input => { posts.push(input.answer); return url; },
     publish: async () => ({ message_url: url }),
     search: async (scope, query) => ({ scope, query })
@@ -79,6 +82,24 @@ test("Pickle worker claims an actual question once and cannot announce", async (
   expect(await claim.json()).toEqual({ request_id: id, status: "processing" });
   expect((await request("/processing", pickleWorker, { request_id: id })).status).toBe(409);
   expect(await (await request("/pending", pickleWorker)).json()).toEqual({ requests: [] });
+});
+
+test("an authenticated draft returns a bounded status receipt and can only be approved on Discord", async () => {
+  const draft: Draft = {
+    request_id: "draft-request", text: "Update to version 3", product: null, role_id: null,
+    created_at: 1, expires_at: 2, preview_status: "sent", preview_attempts: 1, preview_nonce: "nonce",
+    status: "pending", message_url: null
+  };
+  const { request } = fixture(undefined, undefined, { prepare: async () => draft, get: () => draft });
+  const path = "/announcement-drafts";
+  const payload = { request_id: draft.request_id, text: draft.text };
+  expect((await request(path, undefined, payload)).status).toBe(401);
+  expect((await request(path, pickleWorker, payload)).status).toBe(200);
+  const result = await request(path + "?request_id=draft-request", pickleWorker);
+  expect(await result.json()).toEqual({ request_id: draft.request_id, expires_at: 2, preview_status: "sent", status: "pending", message_url: null });
+  expect((await request(path, pickleWorker)).status).toBe(400);
+  expect((await request(path + "/approve", pickleWorker, payload)).status).toBe(404);
+  expect((await request("/announce", pickleWorker, payload)).status).toBe(403);
 });
 
 test("only exact POST /github/releases reaches the independent raw-body handler", async () => {

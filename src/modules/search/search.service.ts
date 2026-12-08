@@ -33,26 +33,47 @@ export function createSearch(client: Client, config: Config["discord"]) {
       }
     }
     const ids = [...threads.keys()].slice(0, 495);
+    // The topic is often in a member's thread title, while the owner's reply is
+    // a short answer ("Zed", for example). Only the reply is attributable to the owner.
+    const terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/u).filter(Boolean);
+    const titleIds = new Set(scope === "qna" && terms.length ? ids.filter(id => {
+      const title = threads.get(id)!.normalize("NFKC").toLowerCase();
+      return terms.every(term => title.includes(term));
+    }) : []);
+    const batches: { channelIds: string[]; searchBody: boolean }[] = [];
+    for (const group of [
+      { channelIds: [...titleIds], searchBody: false },
+      { channelIds: ids.filter(id => !titleIds.has(id)), searchBody: true }
+    ]) {
+      for (let i = 0; i < group.channelIds.length; i += 50) {
+        batches.push({ channelIds: group.channelIds.slice(i, i + 50), searchBody: group.searchBody });
+      }
+    }
     const matches: { text: string; thread: string; message_url: string }[] = [];
+    const seen = new Set<string>();
     let partial = archive.hasMore || ids.length < threads.size;
-    // Bound URL lengths and the number of Discord requests per human search.
-    for (let index = 0; index < ids.length && matches.length < 10; index += 50) {
-      const batch = ids.slice(index, index + 50);
-      const params = new URLSearchParams({ content: query, limit: "10", sort_by: "relevance" });
-      for (const id of batch) params.append("channel_id", id);
+    for (const { channelIds, searchBody } of batches) {
+      if (matches.length === 10) { partial = true; break; }
+      const params = new URLSearchParams({ limit: "10" });
+      if (searchBody) {
+        params.set("content", query);
+        params.set("sort_by", "relevance");
+      }
+      for (const id of channelIds) params.append("channel_id", id);
       if (scope === "qna") params.set("author_id", config.ownerId);
       const page = await client.rest.get(`/guilds/${config.guildId}/messages/search`, { query: params }) as SearchResult;
       if (!Array.isArray(page.messages)) throw new HttpError(503, "Discord search is not ready");
       partial ||= !!page.doing_deep_historical_index || (page.total_results ?? 0) > 10;
       for (const m of page.messages.flat()) {
-        if (!batch.includes(m.channel_id) || (scope === "qna" && m.author.id !== config.ownerId) ||
-            !m.content || matches.length >= 10) continue;
+        if (!channelIds.includes(m.channel_id) || (scope === "qna" && m.author.id !== config.ownerId) ||
+            !m.content || seen.has(m.id)) continue;
+        if (matches.length === 10) { partial = true; break; }
+        seen.add(m.id);
         matches.push({
           thread: threads.get(m.channel_id)!, text: m.content.slice(0, 2000),
           message_url: `https://discord.com/channels/${config.guildId}/${m.channel_id}/${m.id}`
         });
       }
-      if (matches.length === 10 && index + batch.length < ids.length) partial = true;
     }
     return { scope, matches, partial, searched_forum_id: forumId };
   };

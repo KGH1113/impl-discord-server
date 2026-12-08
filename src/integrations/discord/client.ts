@@ -42,16 +42,20 @@ type Question = {
   hasAttachment: boolean;
 };
 
+function memberText(content: string, hasAttachment: boolean, mention: RegExp) {
+  // Attachment URLs can contain temporary access credentials. Relay text only.
+  return [content.replace(mention, "").trim(), hasAttachment ? "[Discord attachment omitted]" : ""]
+    .filter(Boolean).join("\n\n");
+}
+
 export function questionText(config: DiscordConfig, input: Question): string | undefined {
   if (!allowsRoom(config, input.room)) return;
   const starter = input.room.type === ChannelType.PublicThread &&
     input.room.parentId === config.helpForumId && input.messageId === input.room.id;
   const mention = new RegExp(`<@!?${config.botId}>`, "g");
   if (!starter && !input.content.match(mention)) return;
-  const body = input.content.replace(mention, "").trim();
   const title = starter ? input.threadName?.trim() : undefined;
-  // Attachment URLs can contain temporary access credentials. Relay text only.
-  return [title, body, input.hasAttachment ? "[Discord attachment omitted]" : undefined]
+  return [title, memberText(input.content, input.hasAttachment, mention)]
     .filter(Boolean).join("\n\n") || undefined;
 }
 
@@ -80,6 +84,57 @@ export function isReceipt(message: ReceiptMessage, botId: string, requestId: str
   return message.author.id === botId && !message.webhook_id &&
     message.message_reference?.message_id === requestId &&
     message.embeds.some(embed => embed.footer?.text === receiptLabel(requestId));
+}
+
+async function intakeQuestion(config: DiscordConfig, message: Message<true>): Promise<string | undefined> {
+  const channel = message.channel;
+  const hasAttachment = message.attachments.size > 0;
+  const direct = questionText(config, {
+    messageId: message.id, content: message.content, room: channel, hasAttachment,
+    ...(channel.isThread() ? { threadName: channel.name } : {}),
+  });
+  const reference = message.reference;
+  if (message.type !== MessageType.Reply || channel.type !== ChannelType.PublicThread ||
+      channel.guildId !== config.guildId || channel.parentId !== config.helpForumId ||
+      !reference?.messageId || reference.channelId !== channel.id ||
+      (reference.guildId && reference.guildId !== config.guildId) ||
+      (message.mentions.repliedUser && message.mentions.repliedUser.id !== config.botId)) return direct;
+
+  const forum = channel.parent;
+  if (forum?.type !== ChannelType.GuildForum || forum.nsfw ||
+      !forum.permissionsFor(forum.guild.roles.everyone).has([
+        PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory,
+      ])) return direct;
+  const current = direct ?? memberText(message.content, hasAttachment, new RegExp(`<@!?${config.botId}>`, "g"));
+  if (!current) return direct;
+
+  // Read at most two known messages, both from this public thread. An ordinary
+  // mention can still stand on its own if the referenced message was deleted.
+  async function read(id: string) {
+    const result = await message.client.rest.get(Routes.channelMessage(channel.id, id))
+      .catch(() => undefined) as APIMessage | undefined;
+    return result?.id === id && result.channel_id === channel.id ? result : undefined;
+  }
+  const previous = await read(reference.messageId);
+  const original = previous?.message_reference;
+  const originalId = original?.message_id;
+  if (!previous || previous.type !== MessageType.Reply || !originalId ||
+      !/^\d{17,20}$/.test(originalId) || original.channel_id !== channel.id ||
+      (original.guild_id && original.guild_id !== config.guildId) ||
+      !isReceipt(previous, config.botId, originalId)) return direct;
+
+  const marked = previous.embeds.find(embed => embed.footer?.text === receiptLabel(originalId));
+  const previousAnswer = marked?.description || previous.content;
+  const prior = await read(originalId);
+  // Keep speaker boundaries intact even when quoted content contains newlines or labels.
+  return JSON.stringify({
+    member_follow_up: current,
+    quoted_public_context: {
+      previous_member_question: prior && !prior.author.bot && !prior.webhook_id ?
+        prior.content.slice(0, 750) || undefined : undefined,
+      previous_arlo_answer: previousAnswer.slice(0, 1000),
+    },
+  });
 }
 
 function describeError(error: unknown): string {
@@ -123,11 +178,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
     if (!message.inGuild() || !verified || message.author.bot || message.webhookId ||
       (message.type !== MessageType.Default && message.type !== MessageType.Reply)) return;
     const channel = message.channel;
-    const question = questionText(config, {
-      messageId: message.id, content: message.content, room: channel,
-      ...(channel.isThread() ? { threadName: channel.name } : {}),
-      hasAttachment: message.attachments.size > 0,
-    });
+    const question = await intakeQuestion(config, message);
     if (!question) {
       if (allowsRoom(config, channel) && new RegExp(`^\\s*<@!?${config.botId}>\\s*$`).test(message.content)) {
         await notice(message, "Arlo를 멘션할 때 질문을 함께 적어 주세요. / Mention Arlo with your question so I can help.");

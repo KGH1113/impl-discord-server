@@ -2,6 +2,8 @@ import { dirname, join } from "node:path";
 import { createApp } from "./app";
 import { loadConfig } from "./config/env";
 import { createDiscord } from "./integrations/discord/client";
+import { createAnnouncementApproval } from "./integrations/discord/announcement-approval";
+import { createAnnouncementDrafts } from "./modules/announcements/announcement-drafts.service";
 import { createAnnouncements } from "./modules/announcements/announcements.service";
 import { createGithubReleasesModule } from "./modules/github-releases/github-releases.route";
 import { createGithubActivityModule } from "./modules/github-activity/github-activity.route";
@@ -15,6 +17,9 @@ export async function startDaemon() {
   const queue = new Queue(config.databasePath);
   const discord = createDiscord(config.discord, queue);
   const announcements = createAnnouncements(config, discord.client);
+  const approval = createAnnouncementApproval(discord.client, config.discord);
+  const drafts = createAnnouncementDrafts(config, announcements.publish, approval.resolveProduct);
+  const stopApproval = approval.bind(drafts);
   const releases = config.githubReleases ? createGithubReleasesModule(config.githubReleases) : undefined;
   const activity = config.githubActivity ? createGithubActivityModule(config.githubActivity) : undefined;
   const app = createApp({
@@ -23,6 +28,15 @@ export async function startDaemon() {
       guildOwnerId: config.discord.ownerId, grantPath: join(dirname(config.databasePath), "test-grant.json")
     }),
     ready: discord.ready, post: discord.post,
+    ...(config.ownerToken && config.discord.announcementChannelId ? {
+      announcementDrafts: {
+        get: drafts.get,
+        async prepare(input) {
+          const draft = await drafts.create(input);
+          return drafts.notify(draft.request_id, approval.notify);
+        },
+      },
+    } : {}),
     search: createSearch(discord.client, config.discord), publish: announcements.publish
   }, releases?.app, activity?.app);
   queue.cleanup();
@@ -42,8 +56,10 @@ export async function startDaemon() {
         await Promise.all([releases?.close(), activity?.close()]);
       } finally {
         try {
+          await stopApproval();
           await discord.stop();
         } finally {
+          drafts.close();
           announcements.close();
           queue.close();
         }
