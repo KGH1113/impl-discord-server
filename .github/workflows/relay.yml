@@ -115,7 +115,11 @@ jobs:
           trap 'rm -rf -- "$stage"' EXIT
           tar -xzf - --no-same-owner -C "$stage"
           test -f "$stage/deploy/activate.sh"
-          mv -Tn -- "$stage" "$base/$sha"
+          if [ -d "$base/$sha" ]; then
+            diff -qr --no-dereference -- "$stage/deploy" "$base/$sha/deploy"
+          else
+            mv -T -- "$stage" "$base/$sha"
+          fi
           REMOTE
           )
           tailscale ssh kgh@kgh "sha=$GITHUB_SHA; $stage" < bundle/activation.tar.gz

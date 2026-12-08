@@ -3,11 +3,10 @@
 set -euo pipefail
 umask 077
 sha=${1:?Pass the full Git commit SHA}
-image_id=${2:?Pass the Docker image ID from the build}
-[[ "$sha" =~ ^[a-f0-9]{40}$ && "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 2
+expected=${2:?Pass the Docker image ID from the build}
+[[ "$sha" =~ ^[a-f0-9]{40}$ && "$expected" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 2
 base=$HOME/.local/share/arlo-relay
 incoming=$base/releases/$sha
-release=$base/releases/$sha-${image_id#sha256:}
 data=$HOME/.local/state/arlo-relay
 envfile=$HOME/.config/arlo-relay/service.env
 unit=arlo-relay.service
@@ -15,7 +14,20 @@ unitdir=$HOME/.config/systemd/user
 exec 9>"$base/deploy.lock"
 flock -w 120 9
 tag=arlo-relay:$sha
-[[ "$(docker image inspect "$tag" --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.Os}}/{{.Architecture}}')" == "$image_id $sha linux/amd64" ]]
+image_id=$(docker image inspect "$tag" --format '{{.Id}}')
+[[ "$(docker image inspect "$image_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{.Os}}/{{.Architecture}}')" == "$sha linux/amd64" ]]
+if [[ "$expected" != "$image_id" ]]; then
+  # Classic Docker calls the image config digest its ID; containerd reports
+  # the manifest digest. Verify the referenced config for the single platform.
+  config_digest=$(docker image save --platform linux/amd64 "$image_id" | tar -xOf - manifest.json |
+    python3 -c 'import json, sys
+entries = json.load(sys.stdin)
+if len(entries) != 1: sys.exit("Expected one linux/amd64 manifest")
+name = entries[0]["Config"].split("/")[-1].removesuffix(".json")
+print("sha256:" + name)')
+  [[ "$config_digest" == "$expected" ]] || { echo 'Image digest mismatch.' >&2; exit 1; }
+fi
+release=$base/releases/$sha-${image_id#sha256:}
 [[ "$(stat -c '%a:%u' "$envfile")" == "600:$(id -u)" ]] || { echo 'Invalid service.env ownership or mode.' >&2; exit 1; }
 grep -Fxq "DATABASE_PATH=$data/relay.sqlite" "$envfile" || { echo 'Unexpected host database path; review the mount.' >&2; exit 1; }
 install -d -m 700 "$data" "$base/backups"
