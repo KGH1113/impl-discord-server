@@ -66,10 +66,13 @@ test("escalation can only ping the configured owner and retains the entire answe
 });
 
 test.each([
-  { forumId: config.legacyHelpForumId, tagged: false },
-  { forumId: config.helpForumIds[1]!, tagged: false },
-  { forumId: config.helpForumIds[1]!, tagged: true },
-])("public support starters and verified Arlo follow-ups %o", async ({ forumId, tagged }) => {
+  { forumId: config.legacyHelpForumId, layout: "untagged" },
+  { forumId: config.helpForumIds[1]!, layout: "untagged" },
+  { forumId: config.helpForumIds[1]!, layout: "combined" },
+  { forumId: config.helpForumIds[1]!, layout: "product" },
+])("public support starters and verified Arlo follow-ups %o", async ({ forumId, layout }) => {
+  const tagged = layout !== "untagged";
+  const combined = layout === "combined";
   const queue = new Queue(":memory:");
   const relay = createDiscord(config, {
     enqueue: input => queue.enqueue(input), nextReactions: () => [], markReaction() {}, deferReaction() {},
@@ -85,14 +88,15 @@ test.each([
     permissionsFor: () => ({ has: () => true }) };
   const parent = { ...forum, id: forumId, guildId: config.guildId, parentId: "category",
     availableTags: tagged ? [
-      { id: "replay", name: "TUFReplay 질문" }, { id: "element", name: "Element 버그" }, { id: "solved", name: "Solved · 해결" },
+      { id: "replay", name: combined ? "TUFReplay 질문" : "TUFReplay" },
+      { id: "element", name: combined ? "Element 버그" : "Element" }, { id: "solved", name: "Solved · 해결" },
     ] : [],
     parent: { id: "category", guildId: config.guildId, type: ChannelType.GuildCategory, name: tagged ? "Projects" : "TUFReplay" } };
   const channel = { ...thread, parentId: forumId, parent, name: "Playback", isThread: () => true,
     appliedTags: tagged ? ["element", "solved"] : [] };
   const productContext = forumId === config.legacyHelpForumId ? {} : {
     product: tagged ? "Element" : "TUFReplay", product_forum_id: forumId,
-    ...(tagged ? { help_topics: [{ product: "Element", kind: "bug" }] } : {}),
+    ...(tagged ? { help_topics: [{ product: "Element", ...(combined ? { kind: "bug" } : {}) }] } : {}),
   };
   const member = { id: "700000000000000001", bot: false };
   const original = { id: question.messageId, channel_id: thread.id, author: member, content: "Playback skips." };
@@ -146,7 +150,9 @@ test.each([
       : JSON.stringify({ ...productContext, member_question: "Playback\n\nHow do I install it?" }));
     if (tagged) {
       for (const [id, tags, topics] of [
-        ["multi", ["replay", "element"], [{ product: "TUFReplay", kind: "question" }, { product: "Element", kind: "bug" }]],
+        ["multi", ["replay", "element"], combined
+          ? [{ product: "TUFReplay", kind: "question" }, { product: "Element", kind: "bug" }]
+          : [{ product: "TUFReplay" }, { product: "Element" }]],
         ["existing", ["solved"], []],
       ] as const) {
         await emit({ id, channel: { ...channel, appliedTags: tags }, content: `<@${config.botId}> More information`,

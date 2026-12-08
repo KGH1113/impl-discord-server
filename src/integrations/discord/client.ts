@@ -142,8 +142,10 @@ async function intakeQuestion(config: DiscordConfig, message: Message<true>) {
   };
 }
 
-const helpTopics = new Map<string, { product: string; kind: string }>();
+const helpTopics = new Map<string, { product: string; kind?: string }>();
 for (const product of productNames) {
+  helpTopics.set(product, { product });
+  // Earlier shared-forum posts may still carry a combined product/kind tag.
   for (const [name, kind] of Object.entries({ 질문: "question", 버그: "bug", 제안: "idea" })) {
     helpTopics.set(product + " " + name, { product, kind });
   }

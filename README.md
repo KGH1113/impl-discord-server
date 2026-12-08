@@ -9,9 +9,9 @@ IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기
 3. 작업자가 `POST /reply`로 답변하면 봇이 원래 메시지에 답글을 게시한다. 성공 응답의 `message_url`은 Discord가 반환한 메시지 ID에서 만든다.
 4. 작업자가 Pickle 개인 대화에 요약과 링크를 보낸 뒤 `POST /ack`로 기록한다. 재시작 시에는 `GET /unreported`에서 미보고 건을 가져온다. **폴링할 때는 대기 질문과 미보고 건을 모두 확인한다.** Discord 게시와 Pickle 알림은 서로 다른 작업이다. 같은 접수 번호로 알림을 중복 제거하고, 수신 사실을 실제로 확인한 뒤 승인해야 한다.
 
-통합 도움 포럼 ID는 `DISCORD_HELP_FORUM_IDS`에, 이전 보관 포럼 ID는 `DISCORD_HELP_FORUM_ID`에 둔다. 통합 포럼에서 **게시물에 태그 필요**를 켜고, 제품 여섯 개에 대해 각각 `제품명 질문`, `제품명 버그`, `제품명 제안`을 만든다. `Solved · 해결`은 운영자용으로 설정한다. 일반 회원은 새 글에 제품과 문의 종류가 담긴 태그를 선택해야 한다. 이전 글에는 분류 태그가 없어도 답장을 이어갈 수 있다.
+통합 도움 포럼 ID는 `DISCORD_HELP_FORUM_IDS`에, 이전 보관 포럼 ID는 `DISCORD_HELP_FORUM_ID`에 둔다. 통합 포럼에서 **게시물에 태그 필요**를 켜고, TUFReplay, Element, EnhancedCountdown, TUFHelperLite, TUFExtension, web-adofai 제품 태그를 둔다. 일반 회원은 새 글에 해당 제품을 선택한다. 이전 글에는 제품 태그가 없어도 답장을 이어갈 수 있다.
 
-Arlo는 실제 글에 붙은 분류 태그를 `help_topics`에 제품·문의 종류 쌍으로 전달한다. 한 제품에 관한 글이면 `product`에도 그 이름을 넣는다. 기존 제품별 포럼을 병행할 때에는 상위 카테고리 이름을 사용한다. `scope=help`는 등록한 공개 도움 포럼을 함께 검색하고 결과에 원문 포럼 ID(`forum_id`)를 포함한다.
+Arlo는 선택된 제품을 `help_topics`에 전달한다. 한 제품만 선택하면 `product`에도 이름을 넣는다. 기존 `Element 버그` 같은 조합 태그에서는 문의 종류도 함께 전달한다. 이전 제품별 포럼을 병행할 때에는 상위 카테고리 이름을 사용한다. `scope=help`는 등록한 공개 도움 포럼을 함께 검색하고 결과에 원문 포럼 ID(`forum_id`)를 포함한다.
 
 ## 공개 입장·퇴장 카드
 
