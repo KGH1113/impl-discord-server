@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { checkDestination, publishWebhook, type DiscordWebhookMessage, type Http } from "./webhook";
+import { checkDestination, publishWebhook, type DiscordWebhookMessage, type Http, type WebhookDestination } from "./webhook";
 
 const tables = {
   github_releases: { limits: "github_release_limits", where: "repo_id=? AND release_id=?", order: "release_id" },
@@ -7,23 +7,31 @@ const tables = {
 } as const;
 
 // SQL identifiers come only from the two deployment-owned table definitions.
-export function createDiscordOutbox<Job extends { attempts: number }>(
-  db: Database, queue: keyof typeof tables, channelId: string, webhookUrl: string, http: Http,
+export function createDiscordOutbox<Job extends { attempts: number; repo_id: number }>(
+  db: Database, queue: keyof typeof tables, destinations: ReadonlyMap<number, WebhookDestination>, http: Http,
   identity: (job: Job) => (string | number)[], message: (job: Job) => DiscordWebhookMessage
 ) {
   const { limits, where, order } = tables[queue];
+  // Only channel IDs enter SQL. Webhook credentials stay out of the ledger.
+  // The legacy 'discord' cooldown remains effective across a routing change.
+  const routeValues = [...destinations].flatMap(([repoId, target]) => [repoId, target.channelId]);
+  const nextJob = db.query<Job & { due: number }, (string | number)[]>(`
+    WITH routes(repo_id, channel) AS (VALUES ${[...destinations.keys()].map(() => "(?,?)").join(",")})
+    SELECT j.*, MAX(j.ready_at, COALESCE(l.resume_at,0),
+      COALESCE((SELECT resume_at FROM ${limits} WHERE destination='discord'),0)) AS due
+    FROM ${queue} j JOIN routes r ON j.repo_id=r.repo_id
+    LEFT JOIN ${limits} l ON l.destination=r.channel
+    WHERE j.state='queued' ORDER BY due,j.ready_at,j.${order} LIMIT 1
+  `);
   let closing = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
 
   async function drain() {
     while (!closing) {
-      const limit = db.query<{resume_at: number}, []>(`SELECT resume_at FROM ${limits} WHERE destination='discord'`).get();
-      if (limit && limit.resume_at > Date.now()) return;
-      const job = db.query<Job, [number]>(
-        `SELECT * FROM ${queue} WHERE state='queued' AND ready_at<=? ORDER BY ready_at,${order} LIMIT 1`
-      ).get(Date.now());
-      if (!job) return;
+      const job = nextJob.get(...routeValues);
+      if (!job || job.due > Date.now()) return;
+      const { channelId, webhookUrl } = destinations.get(job.repo_id)!;
       const id = identity(job);
       // A failed read-only destination check can be repeated safely after restart.
       if (!await checkDestination(http, webhookUrl, channelId).catch(() => false)) {
@@ -42,10 +50,11 @@ export function createDiscordOutbox<Job extends { attempts: number }>(
       if (result.state === "retry") {
         const next = Date.now() + result.delayMs;
         db.transaction(() => {
-          db.query(`INSERT INTO ${limits} VALUES('discord',?) ON CONFLICT(destination) DO UPDATE SET resume_at=MAX(resume_at,excluded.resume_at)`).run(next);
+          db.query(`INSERT INTO ${limits} VALUES(?,?) ON CONFLICT(destination) DO UPDATE SET resume_at=MAX(resume_at,excluded.resume_at)`)
+            .run(result.global ? "discord" : channelId, next);
           db.query(`UPDATE ${queue} SET state='queued',ready_at=? WHERE ${where}`).run(next, ...id);
         }).immediate();
-        return;
+        continue;
       }
       db.query(`UPDATE ${queue} SET state=?, message_id=? WHERE ${where}`)
         .run(result.state, result.state === "sent" ? result.messageId : null, ...id);
@@ -56,11 +65,8 @@ export function createDiscordOutbox<Job extends { attempts: number }>(
   function schedule(minimumDelay = 0) {
     if (closing || running) return;
     clearTimeout(timer);
-    const pending = db.query<{due: number | null}, []>(`
-      SELECT MAX(MIN(ready_at), COALESCE((SELECT resume_at FROM ${limits} WHERE destination='discord'),0)) AS due
-      FROM ${queue} WHERE state='queued'
-    `).get()!;
-    if (pending.due === null) return;
+    const pending = nextJob.get(...routeValues);
+    if (!pending) return;
     timer = setTimeout(() => {
       let backoff = 0;
       running = drain().catch(() => {
@@ -71,10 +77,11 @@ export function createDiscordOutbox<Job extends { attempts: number }>(
     timer.unref();
   }
 
-  async function verify() {
+  async function verify(repoId: number) {
     if (closing) return false;
     db.query(`SELECT 1 FROM ${queue} LIMIT 1`).get();
-    return checkDestination(http, webhookUrl, channelId).catch(() => false);
+    const target = destinations.get(repoId);
+    return !!target && checkDestination(http, target.webhookUrl, target.channelId).catch(() => false);
   }
 
   async function close() {

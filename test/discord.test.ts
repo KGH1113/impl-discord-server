@@ -5,13 +5,14 @@ import { Queue } from "../src/modules/support/queue.service";
 
 const config = {
   guildId: "100000000000000001", botId: "200000000000000002", ownerId: "800000000000000008", token: "unused",
-  channelIds: ["300000000000000003"], helpForumId: "400000000000000004",
+  channelIds: ["300000000000000003"], legacyHelpForumId: "400000000000000004",
+  helpForumIds: ["400000000000000004", "400000000000000015"],
 };
 const general = {
   guildId: config.guildId, id: config.channelIds[0]!, type: ChannelType.GuildText, parentId: null,
 } as const;
 const thread = {
-  guildId: config.guildId, id: "500000000000000005", type: ChannelType.PublicThread, parentId: config.helpForumId,
+  guildId: config.guildId, id: "500000000000000005", type: ChannelType.PublicThread, parentId: config.legacyHelpForumId,
 } as const;
 const question = {
   room: general, messageId: "600000000000000006",
@@ -64,7 +65,7 @@ test("escalation can only ping the configured owner and retains the entire answe
   expect(report.allowed_mentions).toEqual({ parse: [], replied_user: false, users: [config.ownerId] });
 });
 
-test("the gateway queues one member follow-up to a verified Arlo answer in a public help thread", async () => {
+test.each(config.helpForumIds)("public support starters and verified Arlo follow-ups in forum %s", async forumId => {
   const queue = new Queue(":memory:");
   const relay = createDiscord(config, {
     enqueue: input => queue.enqueue(input), nextReactions: () => [], markReaction() {}, deferReaction() {},
@@ -78,7 +79,10 @@ test("the gateway queues one member follow-up to a verified Arlo answer in a pub
   });
   const forum = { type: ChannelType.GuildForum, nsfw: false, guild: { roles: { everyone: {} } },
     permissionsFor: () => ({ has: () => true }) };
-  const channel = { ...thread, parent: forum, name: "Playback", isThread: () => true };
+  const parent = { ...forum, id: forumId, guildId: config.guildId, parentId: "category",
+    parent: { id: "category", guildId: config.guildId, type: ChannelType.GuildCategory, name: "TUFReplay" } };
+  const channel = { ...thread, parentId: forumId, parent, name: "Playback", isThread: () => true };
+  const productContext = forumId === config.legacyHelpForumId ? {} : { product: "TUFReplay", product_forum_id: forumId };
   const member = { id: "700000000000000001", bot: false };
   const original = { id: question.messageId, channel_id: thread.id, author: member, content: "Playback skips." };
   const receipt = { id: "700000000000000002", channel_id: thread.id, author: { id: config.botId, bot: true },
@@ -113,7 +117,7 @@ test("the gateway queues one member follow-up to a verified Arlo answer in a pub
     await emit();
     await emit();
     expect(queue.pending().map(q => [q.request_id, q.author_id, q.channel_id, JSON.parse(q.question)])).toEqual([
-      [follow.id, member.id, thread.id, { member_follow_up: "Version 2", quoted_public_context: {
+      [follow.id, member.id, thread.id, { ...productContext, member_follow_up: "Version 2", quoted_public_context: {
         previous_member_question: original.content, previous_arlo_answer: receipt.content,
       } }],
     ]);
@@ -122,7 +126,13 @@ test("the gateway queues one member follow-up to a verified Arlo answer in a pub
     expect(JSON.parse(queue.pending()[1]!.question).quoted_public_context).toEqual({ previous_arlo_answer: receipt.content });
     get.mockRejectedValueOnce(new Error("referenced reply deleted"));
     await emit({ id: "700000000000000005", content: `<@${config.botId}> Different question` });
-    expect(queue.pending()[2]!.question).toBe("Different question");
+    expect(queue.pending()[2]!.question).toBe(forumId === config.legacyHelpForumId ? "Different question"
+      : JSON.stringify({ ...productContext, member_question: "Different question" }));
+    await emit({ id: channel.id, content: "How do I install it?", author: { id: "other-member", bot: false },
+      type: MessageType.Default, reference: null });
+    const starter = queue.pending(10).find(q => q.request_id === channel.id)!.question;
+    expect(starter).toBe(forumId === config.legacyHelpForumId ? "Playback\n\nHow do I install it?"
+      : JSON.stringify({ ...productContext, member_question: "Playback\n\nHow do I install it?" }));
   } finally {
     await relay.stop();
     queue.close();

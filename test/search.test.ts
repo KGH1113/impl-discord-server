@@ -3,7 +3,34 @@ import { ChannelType, type Client } from "discord.js";
 import type { Config } from "../src/config/env";
 import { createSearch } from "../src/modules/search/search.service";
 
-const cfg = { guildId: "server", ownerId: "owner", qnaForumId: "qna", helpForumId: "help" } as Config["discord"];
+const cfg = { guildId: "server", ownerId: "owner", qnaForumId: "qna", helpForumIds: ["help"] } as Config["discord"];
+
+test("help search includes the old forum and every product, excludes hidden forums and interleaves busy products", async () => {
+  const forums = ["legacy", "tuf", "element", "countdown", "helper", "extension", "web"];
+  const makeThread = (forum: string, id: string) => ({ id, parentId: forum, type: ChannelType.PublicThread, name: "Help" });
+  const seen: string[] = [];
+  const fake = {
+    channels: { fetch: async (id: string) => ({
+      type: ChannelType.GuildForum, guildId: "server", guild: { roles: { everyone: {} } },
+      permissionsFor: () => ({ has: () => id !== "hidden" }),
+      threads: {
+        fetchActive: async () => ({ threads: new Map(Array.from({ length: id === "legacy" ? 600 : 1 }, (_, i) => {
+          const thread = makeThread(id, `${id}-${i}`); return [thread.id, thread];
+        })) }), fetchArchived: async () => ({ threads: new Map(), hasMore: false })
+      }
+    }) },
+    rest: { get: async (_: string, { query }: { query: URLSearchParams }) => {
+      const ids = query.getAll("channel_id");
+      seen.push(...ids);
+      return { messages: ids.filter(id => id.endsWith("-0")).map(id => [{ id: "msg-" + id, channel_id: id, content: "answer" }]) };
+    } }
+  } as unknown as Client;
+  const res = await createSearch(fake, { ...cfg, helpForumIds: [...forums, "hidden"] })("help", "install");
+  expect(res.searched_forum_ids).toEqual(forums);
+  expect(res.matches.map(m => m.forum_id)).toEqual(forums);
+  expect(res.partial).toBe(true);
+  expect(seen).toHaveLength(495);
+});
 
 test("Q&A search sends scoped filters and checks authors and thread membership again on readback", async () => {
   const fake = {

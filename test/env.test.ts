@@ -1,6 +1,19 @@
 import { expect, test } from "bun:test";
 import { loadConfig } from "../src/config/env";
 
+test("product help forums and the existing help forum share one validated intake list", () => {
+  const old = "100000000000000001";
+  const product = "100000000000000002";
+  const base = { ARLO_RELAY_TOKEN: "w".repeat(40), DISCORD_TOKEN: "fixture", DISCORD_GUILD_ID: old,
+    DISCORD_BOT_ID: old, DISCORD_OWNER_ID: old };
+  expect(loadConfig({ ...base, DISCORD_HELP_FORUM_ID: old }).discord.helpForumIds).toEqual([old]);
+  const combined = loadConfig({ ...base, DISCORD_HELP_FORUM_ID: old, DISCORD_HELP_FORUM_IDS: `${product}, ${old}, ${product}` }).discord;
+  expect(combined.helpForumIds).toEqual([product, old]);
+  expect(combined.legacyHelpForumId).toBe(old);
+  expect(loadConfig({ ...base, DISCORD_HELP_FORUM_IDS: product }).discord.helpForumIds).toEqual([product]);
+  expect(() => loadConfig({ ...base, DISCORD_HELP_FORUM_IDS: `${product},oops` })).toThrow("DISCORD_HELP_FORUM_IDS");
+});
+
 test("release delivery is optional and uses a separate database beside the existing queue", () => {
   const id = "1111111111111111111";
   const base = {

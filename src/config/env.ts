@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from "node:path";
+import { parseDestinations } from "../integrations/github/destinations";
 
 export function loadConfig(env: Record<string, string | undefined> = process.env) {
   function required(name: string) {
@@ -28,28 +29,32 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const port = Number(env.PORT ?? 4328);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
+  const legacyHelpForum = optionalId("DISCORD_HELP_FORUM_ID");
+  const helpForumIds = new Set(ids("DISCORD_HELP_FORUM_IDS"));
+  if (legacyHelpForum) helpForumIds.add(legacyHelpForum);
   const discord = {
     guildId: snowflake("DISCORD_GUILD_ID"), botId: snowflake("DISCORD_BOT_ID"),
     ownerId: snowflake("DISCORD_OWNER_ID"), token: required("DISCORD_TOKEN").replace(/^Bot\s+/i, ""),
-    channelIds: ids("DISCORD_CHANNEL_IDS"), helpForumId: optionalId("DISCORD_HELP_FORUM_ID"),
+    channelIds: ids("DISCORD_CHANNEL_IDS"), helpForumIds: [...helpForumIds], legacyHelpForumId: legacyHelpForum,
     qnaForumId: optionalId("DISCORD_QNA_FORUM_ID"),
     announcementChannelId: optionalId("DISCORD_ANNOUNCEMENT_CHANNEL_ID"),
     pingRoleIds: ids("DISCORD_PING_ROLE_IDS")
   };
-  if (!discord.helpForumId && !discord.channelIds.length) throw new Error("Configure an intake channel");
+  if (!discord.helpForumIds.length && !discord.channelIds.length) throw new Error("Configure an intake channel");
   if (discord.pingRoleIds.includes(discord.guildId)) throw new Error("Invalid ping role: everyone");
   const databasePath = resolve(env.DATABASE_PATH ?? "var/relay.sqlite");
-  function webhookConfig(key: string, urlKey: string, file: string) {
+  function webhookConfig(key: string, urlKey: string, mapKey: string, file: string) {
     const secret = env[key]?.trim();
     const webhookUrl = env[urlKey]?.trim();
-    if (!secret && !webhookUrl) return undefined;
-    if (!secret || !webhookUrl) throw new Error(`Configure both ${key} and ${urlKey}`);
+    const rawMap = env[mapKey]?.trim();
+    if (!secret && !webhookUrl && !rawMap) return undefined;
+    if (!secret || (!webhookUrl && !rawMap)) throw new Error(`Configure both ${key} and a Discord destination (${urlKey} or ${mapKey})`);
     const path = join(dirname(databasePath), file);
     if (path === databasePath) throw new Error("Webhook and relay databases must be distinct");
-    return { secret, webhookUrl, databasePath: path };
+    return { secret, webhookUrl, destinations: rawMap ? parseDestinations(rawMap, mapKey) : undefined, databasePath: path };
   }
-  const githubReleases = webhookConfig("GITHUB_RELEASE_SECRET", "DISCORD_RELEASE_WEBHOOK_URL", "github-releases.sqlite");
-  const githubActivity = webhookConfig("GITHUB_ACTIVITY_SECRET", "DISCORD_ACTIVITY_WEBHOOK_URL", "github-activity.sqlite");
+  const githubReleases = webhookConfig("GITHUB_RELEASE_SECRET", "DISCORD_RELEASE_WEBHOOK_URL", "DISCORD_RELEASE_DESTINATIONS_JSON", "github-releases.sqlite");
+  const githubActivity = webhookConfig("GITHUB_ACTIVITY_SECRET", "DISCORD_ACTIVITY_WEBHOOK_URL", "DISCORD_ACTIVITY_DESTINATIONS_JSON", "github-activity.sqlite");
   if (githubActivity && githubReleases && githubActivity.secret === githubReleases.secret) {
     throw new Error("Use distinct signing secrets for activity and release webhooks");
   }

@@ -11,7 +11,8 @@ export interface DiscordConfig {
   botId: string;
   ownerId: string;
   channelIds: readonly string[];
-  helpForumId?: string | undefined;
+  helpForumIds: readonly string[];
+  legacyHelpForumId?: string;
   qnaForumId?: string | undefined;
 }
 
@@ -27,7 +28,7 @@ export function allowsRoom(config: DiscordConfig, room: Room): boolean {
     case ChannelType.PublicThread:
     case ChannelType.AnnouncementThread:
       return config.channelIds.includes(room.id) || (room.parentId !== null &&
-        (room.parentId === config.helpForumId || room.parentId === config.qnaForumId ||
+        (config.helpForumIds.includes(room.parentId) || room.parentId === config.qnaForumId ||
           config.channelIds.includes(room.parentId)));
     default:
       return false;
@@ -51,7 +52,7 @@ function memberText(content: string, hasAttachment: boolean, mention: RegExp) {
 export function questionText(config: DiscordConfig, input: Question): string | undefined {
   if (!allowsRoom(config, input.room)) return;
   const starter = input.room.type === ChannelType.PublicThread &&
-    input.room.parentId === config.helpForumId && input.messageId === input.room.id;
+    input.room.parentId !== null && config.helpForumIds.includes(input.room.parentId) && input.messageId === input.room.id;
   const mention = new RegExp(`<@!?${config.botId}>`, "g");
   if (!starter && !input.content.match(mention)) return;
   const title = starter ? input.threadName?.trim() : undefined;
@@ -86,7 +87,7 @@ export function isReceipt(message: ReceiptMessage, botId: string, requestId: str
     message.embeds.some(embed => embed.footer?.text === receiptLabel(requestId));
 }
 
-async function intakeQuestion(config: DiscordConfig, message: Message<true>): Promise<string | undefined> {
+async function intakeQuestion(config: DiscordConfig, message: Message<true>) {
   const channel = message.channel;
   const hasAttachment = message.attachments.size > 0;
   const direct = questionText(config, {
@@ -95,7 +96,7 @@ async function intakeQuestion(config: DiscordConfig, message: Message<true>): Pr
   });
   const reference = message.reference;
   if (message.type !== MessageType.Reply || channel.type !== ChannelType.PublicThread ||
-      channel.guildId !== config.guildId || channel.parentId !== config.helpForumId ||
+      channel.guildId !== config.guildId || !channel.parentId || !config.helpForumIds.includes(channel.parentId) ||
       !reference?.messageId || reference.channelId !== channel.id ||
       (reference.guildId && reference.guildId !== config.guildId) ||
       (message.mentions.repliedUser && message.mentions.repliedUser.id !== config.botId)) return direct;
@@ -127,13 +128,32 @@ async function intakeQuestion(config: DiscordConfig, message: Message<true>): Pr
   const previousAnswer = marked?.description || previous.content;
   const prior = await read(originalId);
   // Keep speaker boundaries intact even when quoted content contains newlines or labels.
-  return JSON.stringify({
+  return {
     member_follow_up: current,
     quoted_public_context: {
       previous_member_question: prior && !prior.author.bot && !prior.webhook_id ?
         prior.content.slice(0, 750) || undefined : undefined,
       previous_arlo_answer: previousAnswer.slice(0, 1000),
     },
+  };
+}
+
+async function encodeQuestion(config: DiscordConfig, message: Message<true>, question: NonNullable<Awaited<ReturnType<typeof intakeQuestion>>>) {
+  const thread = message.channel;
+  if (thread.type !== ChannelType.PublicThread || !thread.parentId ||
+      !config.helpForumIds.includes(thread.parentId) || thread.parentId === config.legacyHelpForumId) {
+    return typeof question === "string" ? question : JSON.stringify(question);
+  }
+  const forum = thread.parent ?? await message.guild.channels.fetch(thread.parentId).catch(() => null);
+  let product: string | undefined;
+  if (forum?.type === ChannelType.GuildForum && forum.id === thread.parentId && forum.guildId === config.guildId && forum.parentId) {
+    const category = forum.parent ?? await message.guild.channels.fetch(forum.parentId).catch(() => null);
+    if (category?.type === ChannelType.GuildCategory && category.id === forum.parentId && category.guildId === config.guildId) {
+      product = category.name;
+    }
+  }
+  return JSON.stringify({
+    product, product_forum_id: thread.parentId, ...(typeof question === "string" ? { member_question: question } : question),
   });
 }
 
@@ -146,7 +166,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
-      ...(config.helpForumId ? [GatewayIntentBits.MessageContent] : []),
+      ...(config.helpForumIds.length ? [GatewayIntentBits.MessageContent] : []),
     ],
     allowedMentions: { parse: [], repliedUser: false },
     // Discord responses can be lost after accepting a message. Our queue owns retries.
@@ -186,7 +206,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
       return;
     }
     const status = queue.enqueue({
-      id: message.id, channelId: channel.id, authorId: message.author.id, question,
+      id: message.id, channelId: channel.id, authorId: message.author.id, question: await encodeQuestion(config, message, question),
     });
     if (status === "queued") void reactions.kick();
     if (status !== "limited") return;
@@ -197,7 +217,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   });
   client.on(Events.ThreadCreate, (thread, newlyCreated) => {
     if (!newlyCreated || !verified || thread.guildId !== config.guildId ||
-      thread.parentId !== config.helpForumId) return;
+      !thread.parentId || !config.helpForumIds.includes(thread.parentId)) return;
     // A forum post can arrive via THREAD_CREATE before its MESSAGE_CREATE event.
     // The message ID is the primary key, so receiving both still queues one question.
     void thread.fetchStarterMessage().then(message => message && accept(message))

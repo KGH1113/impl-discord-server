@@ -9,13 +9,15 @@ IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기
 3. 작업자가 `POST /reply`로 답변하면 봇이 원래 메시지에 답글을 게시한다. 성공 응답의 `message_url`은 Discord가 반환한 메시지 ID에서 만든다.
 4. 작업자가 Pickle 개인 대화에 요약과 링크를 보낸 뒤 `POST /ack`로 기록한다. 재시작 시에는 `GET /unreported`에서 미보고 건을 가져온다. **폴링할 때는 대기 질문과 미보고 건을 모두 확인한다.** Discord 게시와 Pickle 알림은 서로 다른 작업이다. 같은 접수 번호로 알림을 중복 제거하고, 수신 사실을 실제로 확인한 뒤 승인해야 한다.
 
+제품별 도움 포럼의 채널 ID는 `DISCORD_HELP_FORUM_IDS`에 쉼표로 구분해 넣는다. 기존 포럼 ID는 `DISCORD_HELP_FORUM_ID`에 유지한다. 두 설정에 등록한 포럼 모두 새 글 접수와 후속 답장을 지원한다. 제품 포럼의 질문에는 포럼 ID(`product_forum_id`)와 Discord에서 확인한 상위 카테고리 이름(`product`)을 붙인다. `scope=help`는 공개된 도움 포럼을 함께 검색하고, 결과에 원문 포럼 ID(`forum_id`)를 포함한다.
+
 ## HTTP 계약
 
 디스코드 원문에는 👀 접수, ⏳ 답변 작성 중, ✅ 답변 게시, 🙋 운영자 호출, 🔄 게시 재시도를 표시한다. 봇에는 질문 채널의 **반응 추가**와 **메시지 기록 읽기** 권한이 필요하다. 운영용 Pickle 작업 지침은 [pickle-worker.md](docs/pickle-worker.md)에 있다. 독립적으로 발급한 작업자 키의 SHA-256을 홈서버의 `PICKLE_WORKER_SHA256`에 설정한다. 키를 폐기할 때는 이 값을 제거하고 컨테이너를 다시 생성한다.
 
 HTTP 조립은 `src/app.ts`, 실행·종료 처리는 `src/index.ts`, 환경 설정은 `src/config/env.ts`에 있다. 기능별 라우트와 서비스는 `src/modules`에, Discord Gateway 연동은 `src/integrations/discord`에 둔다.
 
-`GITHUB_RELEASE_SECRET`과 `DISCORD_RELEASE_WEBHOOK_URL`을 함께 설정하면 `POST /github/releases`가 활성화된다. 이 경로는 원문 요청 본문의 GitHub 서명을 별도로 검증한다. 나머지 비공개 경로에는 아래 Bearer 인증이 적용된다. GitHub 릴리즈 기록은 릴레이 DB와 같은 디렉터리의 `github-releases.sqlite`에 저장한다.
+`GITHUB_RELEASE_SECRET`과 Discord 릴리즈 대상 채널을 설정하면 `POST /github/releases`가 활성화된다. 이 경로는 원문 요청 본문의 GitHub 서명을 별도로 검증한다. 나머지 비공개 경로에는 아래 Bearer 인증이 적용된다. GitHub 릴리즈 기록은 릴레이 DB와 같은 디렉터리의 `github-releases.sqlite`에 저장한다.
 
 인증은 `Authorization: Bearer <credential>`을 사용한다. 일반 작업자와 운영자 자격증명은 각각 별도로 생성한다. 운영자 자격증명은 운영자 전용 작업에서만 접근하도록 연결한다. API 서버는 이 자격증명의 소유를 운영자 권한으로 취급한다.
 
@@ -40,7 +42,9 @@ Pickle 개인 채팅에서 “TUFReplay 구독자에게 수동 업데이트 방�
 
 ### GitHub 릴리즈 알림
 
-공개 저장소의 GitHub **Settings → Webhooks**에서 `https://discord.impl1113.dev/github/releases`를 사용한다. 콘텐츠 형식은 `application/json`, 이벤트는 **Releases**, 서명 키는 홈서버의 `GITHUB_RELEASE_SECRET`과 동일하게 설정하고 TLS 검증을 켠다. 저장소 이름과 숫자 ID를 함께 확인한 뒤 정식 릴리즈를 `📦ㅣreleases`에 게시한다. 대상은 TUFReplay, Element, EnhancedCountdown, TUFHelperLite, TUFExtension이며 각 공지는 해당 제품 역할 하나를 호출한다.
+공개 저장소의 GitHub **Settings → Webhooks**에서 `https://discord.impl1113.dev/github/releases`를 사용한다. 콘텐츠 형식은 `application/json`, 이벤트는 **Releases**, 서명 키는 홈서버의 `GITHUB_RELEASE_SECRET`과 동일하게 설정하고 TLS 검증을 켠다. 저장소 이름과 숫자 ID를 확인한 뒤 정식 릴리즈를 해당 제품의 채널에 게시하고 제품 역할 하나를 호출한다.
+
+제품별 목적지는 홈서버의 `DISCORD_RELEASE_DESTINATIONS_JSON`(릴리즈)과 `DISCORD_ACTIVITY_DESTINATIONS_JSON`(개발 활동)에서 각각 설정한다. 각 값은 공개 저장소 다섯 곳의 전체 이름을 키로 쓰는 한 줄 JSON이다. 예를 들어 `"KGH1113/TUFReplay":{"channelId":"<채널 ID>","webhookUrl":"<그 채널의 Discord 웹훅 URL>"}` 형태로 `KGH1113/Element`, `KGH1113/enhanced-countdown`, `KGH1113/TUFHelperLite`, `T21C/TUFExtension`까지 함께 지정한다. URL은 홈서버 시크릿 파일에만 저장한다. 해당 종류의 JSON을 비워 두면 기존 단일 채널 설정인 `DISCORD_RELEASE_WEBHOOK_URL` 또는 `DISCORD_ACTIVITY_WEBHOOK_URL`을 사용한다. 각 저장소에서 GitHub Ping을 보내면 그 저장소에 설정한 Discord 채널 ID까지 검증할 수 있다.
 
 GitHub의 **Recent Deliveries**에서 `ping`의 HTTP 200은 요청 서명, 저장소 식별, SQLite 접근, Discord 목적지 채널 확인을 뜻한다. 새 릴리즈의 HTTP 202는 요청 접수이며, 실제 게시 결과는 `github-releases.sqlite`의 `github_releases`에 기록된다. `sent` 행의 `message_id`로 Discord 게시물을 확인할 수 있다. 전환 전에 이미 배포한 버전은 이력이므로 메시지 ID가 비어 있을 수 있다.
 
@@ -48,7 +52,7 @@ GitHub의 **Recent Deliveries**에서 `ping`의 HTTP 200은 요청 서명, 저�
 
 ### GitHub 개발 활동 피드
 
-공개 저장소의 개발 활동은 `POST /github/activity`에서 수신한다. GitHub의 **Issues** 및 **Pull requests** 이벤트를 JSON으로 보내고, 홈서버에 `GITHUB_ACTIVITY_SECRET`과 `DISCORD_ACTIVITY_WEBHOOK_URL`을 설정한다. 위 릴리즈 저장소 5곳의 이슈 개설·종료와 병합된 PR만 `🔧ㅣgithub-feed`에 게시한다. 링크에는 저장소와 항목 번호가 들어가고, 사용자·역할 멘션은 모두 비활성화한다. 활동 피드의 수신 및 게시 기록은 별도 파일 `github-activity.sqlite`에 보관한다.
+공개 저장소의 개발 활동은 `POST /github/activity`에서 수신한다. GitHub의 **Issues** 및 **Pull requests** 이벤트를 JSON으로 보내고, 홈서버에 별도 서명 키 `GITHUB_ACTIVITY_SECRET`과 활동 피드 목적지를 설정한다. 위 저장소 5곳의 이슈 개설·종료와 병합된 PR을 해당 저장소의 활동 채널에 게시한다. 링크에는 저장소와 항목 번호가 들어가고, 사용자·역할 멘션은 모두 비활성화한다. 활동 피드의 수신 및 게시 기록은 별도 파일 `github-activity.sqlite`에 보관한다.
 
 ### 재시도와 검색 범위
 

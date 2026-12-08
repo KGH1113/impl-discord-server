@@ -4,8 +4,9 @@ import { dirname } from "node:path";
 import { createDiscordOutbox } from "../../integrations/discord/outbox";
 import type { Http } from "../../integrations/discord/webhook";
 import { projects } from "../../integrations/github/webhook";
+import type { ProductDestinations } from "../../integrations/github/destinations";
 
-const channel = "1579685691040727141";
+export const activityChannel = "1579685691040727141";
 const labels = { "issue-opened": "Issue opened", "issue-closed": "Issue closed", "pr-merged": "PR merged" };
 
 export interface Activity {
@@ -26,7 +27,7 @@ function message(job: ActivityRow) {
   };
 }
 
-export function createActivityService(databasePath: string, webhookUrl: string, http: Http) {
+export function createActivityService(databasePath: string, destinations: ProductDestinations, http: Http) {
   if (databasePath !== ":memory:") mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
   const db = new Database(databasePath, { create: true, strict: true });
   db.exec(`
@@ -48,7 +49,7 @@ export function createActivityService(databasePath: string, webhookUrl: string, 
     ) STRICT;
   `);
   const outbox = createDiscordOutbox<ActivityRow>(
-    db, "github_activity", channel, webhookUrl, http, job => [job.event_key], message
+    db, "github_activity", destinations, http, job => [job.event_key], message
   );
 
   const record = db.transaction((delivery: string, activity: Activity) => {

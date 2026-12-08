@@ -1,11 +1,13 @@
 import { Elysia } from "elysia";
-import { validWebhookUrl, type Http } from "../../integrations/discord/webhook";
+import type { Http } from "../../integrations/discord/webhook";
+import { resolveDestinations, type ProductDestinations } from "../../integrations/github/destinations";
 import { verifiedGithubEvent, webhookReply as reply } from "../../integrations/github/webhook";
-import { createActivityService, type Activity } from "./github-activity.service";
+import { activityChannel, createActivityService, type Activity } from "./github-activity.service";
 
 export interface GithubActivityOptions {
   secret: string;
-  webhookUrl: string;
+  webhookUrl?: string;
+  destinations?: ProductDestinations;
   databasePath: string;
   http?: Http;
 }
@@ -36,15 +38,16 @@ function selectActivity(repoId: number, event: string | null, body: GithubActivi
 
 export function createGithubActivityModule(options: GithubActivityOptions) {
   const { databasePath, secret, webhookUrl, http = fetch } = options;
-  if (!secret || !validWebhookUrl(webhookUrl)) throw new Error("Invalid GitHub activity webhook configuration");
-  const service = createActivityService(databasePath, webhookUrl, http);
+  if (!secret) throw new Error("Invalid GitHub activity webhook configuration");
+  const destinations = resolveDestinations(options.destinations, webhookUrl, activityChannel);
+  const service = createActivityService(databasePath, destinations, http);
   const app = new Elysia({ name: "github-activity", strictPath: true })
     .post("/github/activity", async ({ request }) => {
       const verified = await verifiedGithubEvent(request, secret);
       if (verified instanceof Response) return verified;
       const { delivery, body, event, repoId } = verified;
       if (event === "ping" && typeof body.zen === "string") {
-        return await service.verify()
+        return await service.verify(repoId)
           ? reply(200, "Verified signature, repository and Discord activity channel")
           : reply(503, "Incorrect or unreachable Discord destination");
       }

@@ -1,7 +1,8 @@
 export type Http = (url: string, options: RequestInit) => Promise<Response>;
+export type WebhookDestination = { channelId: string; webhookUrl: string };
 export type SendResult =
   | { state: "sent"; messageId: string }
-  | { state: "retry"; delayMs: number }
+  | { state: "retry"; delayMs: number; global: boolean }
   | { state: "failed" | "unconfirmed" };
 
 export async function checkDestination(http: Http, url: string, channelId: string): Promise<boolean> {
@@ -25,7 +26,8 @@ export async function publishWebhook(http: Http, url: string, channelId: string,
     if (result.status === 429) {
       const data = await result.json().catch(() => ({}));
       const seconds = Number(data.retry_after ?? result.headers.get("Retry-After"));
-      return { state: "retry", delayMs: Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 60_000 };
+      return { state: "retry", delayMs: Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 60_000,
+        global: data.global === true || result.headers.get("X-RateLimit-Global") === "true" };
     }
     if (result.status >= 400 && result.status < 500) return { state: "failed" };
     if (result.ok) {

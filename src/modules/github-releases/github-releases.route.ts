@@ -1,29 +1,29 @@
 import { verifiedGithubEvent, webhookReply as reply } from "../../integrations/github/webhook";
-import { validWebhookUrl } from "../../integrations/discord/webhook";
+import { resolveDestinations, type ProductDestinations } from "../../integrations/github/destinations";
 import { Elysia } from "elysia";
-import { releaseMessage, type Http } from "./github-releases.discord";
+import { releaseChannel, releaseMessage, type Http } from "./github-releases.discord";
 import { createGithubReleaseService } from "./github-releases.service";
 
 export interface GithubReleasesOptions {
   secret: string;
-  webhookUrl: string;
+  webhookUrl?: string;
+  destinations?: ProductDestinations;
   databasePath: string;
   http?: Http;
 }
 
 export function createGithubReleasesModule(options: GithubReleasesOptions) {
   const { secret, webhookUrl, databasePath, http = fetch } = options;
-  if (!secret || !validWebhookUrl(webhookUrl)) {
-    throw new Error("Invalid GitHub releases webhook configuration");
-  }
-  const service = createGithubReleaseService(databasePath, webhookUrl, http);
+  if (!secret) throw new Error("Invalid GitHub releases webhook configuration");
+  const destinations = resolveDestinations(options.destinations, webhookUrl, releaseChannel);
+  const service = createGithubReleaseService(databasePath, destinations, http);
   const app = new Elysia({ name: "github-releases", strictPath: true })
     .post("/github/releases", async ({ request }) => {
       const verified = await verifiedGithubEvent(request, secret);
       if (verified instanceof Response) return verified;
       const { body, delivery, repoId, event } = verified;
       if (event === "ping" && typeof body.zen === "string") {
-        return await service.verify()
+        return await service.verify(repoId)
           ? reply(200, "Verified signature, repository and Discord release channel")
           : reply(503, "Incorrect or unreachable Discord destination");
       }
