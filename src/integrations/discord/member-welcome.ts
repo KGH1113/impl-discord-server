@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
+import type { DiscordConfig } from "./client";
 import {
   ChannelType, Events, OverwriteType, PermissionFlagsBits, escapeMarkdown,
   type Client, type Guild, type GuildMember, type PartialGuildMember, type TextChannel,
 } from "discord.js";
 
 type InviteUses = ReadonlyMap<string, { uses: number; inviterId: string | null }>;
-type WelcomeConfig = {
-  guildId: string; ownerId: string; botId: string; joinLogChannelId?: string; memberActivityChannelId?: string;
-};
+type WelcomeConfig = Pick<DiscordConfig, "guildId" | "ownerId" | "botId" | "joinLogChannelId" | "memberActivityChannelId" | "memberChannels">;
 type Member = GuildMember | PartialGuildMember;
 type Activity = { kind: "join"; inviterId?: string } | { kind: "leave"; receivedAt: number };
 
@@ -53,8 +52,8 @@ export function privateJoinLog(room: TextChannel, config: WelcomeConfig): boolea
   });
 }
 
-export function publicMemberChannel(room: TextChannel, config: WelcomeConfig): boolean {
-  return room.guildId === config.guildId && room.id === config.memberActivityChannelId &&
+export function publicMemberChannel(room: TextChannel, guildId: string, channelId: string): boolean {
+  return room.guildId === guildId && room.id === channelId &&
     room.permissionsFor(room.guild.roles.everyone).has([
       PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory,
     ]);
@@ -93,8 +92,9 @@ export function memberCard(member: Member, memberCount: number, activity: Activi
 }
 
 export function bindMemberWelcome(client: Client, config: WelcomeConfig) {
-  const channelId = config.memberActivityChannelId ?? config.joinLogChannelId;
-  if (!channelId) return () => Promise.resolve();
+  const joinChannelId = config.memberChannels?.join ?? config.memberActivityChannelId ?? config.joinLogChannelId;
+  const leaveChannelId = config.memberChannels?.leave ?? config.memberActivityChannelId;
+  if (!joinChannelId) return () => Promise.resolve();
   let previous: InviteUses | undefined;
   let revision = 0;
   let connected = false;
@@ -122,10 +122,11 @@ export function bindMemberWelcome(client: Client, config: WelcomeConfig) {
     if (version === revision) previous = uses;
   }
   async function publish(member: Member, count: number, activity: Activity) {
-    if (stopped) return;
-    const room = await client.channels.fetch(channelId!, { force: true });
+    const channelId = activity.kind === "join" ? joinChannelId : leaveChannelId;
+    if (stopped || !channelId) return;
+    const room = await client.channels.fetch(channelId, { force: true });
     if (room?.type !== ChannelType.GuildText ||
-        !(config.memberActivityChannelId ? publicMemberChannel(room, config) : privateJoinLog(room, config))) {
+        !(leaveChannelId ? publicMemberChannel(room, config.guildId, channelId) : privateJoinLog(room, config))) {
       console.warn("Discord member card skipped: destination or visibility changed");
       return;
     }
@@ -166,7 +167,7 @@ export function bindMemberWelcome(client: Client, config: WelcomeConfig) {
   client.on(Events.ShardReconnecting, onDisconnect);
   client.on(Events.ShardResume, onReady);
   client.on(Events.GuildMemberAdd, onJoin);
-  if (config.memberActivityChannelId) client.on(Events.GuildMemberRemove, onLeave);
+  if (leaveChannelId) client.on(Events.GuildMemberRemove, onLeave);
   return async () => {
     stopped = true;
     invalidate();

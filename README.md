@@ -15,11 +15,11 @@ Arlo는 선택된 제품을 `help_topics`에 전달한다. 한 제품만 선택�
 
 ## 공개 입장·퇴장 카드
 
-Discord Developer Portal에서 Server Members Intent를 켜고 `DISCORD_MEMBER_ACTIVITY_CHANNEL_ID`에 공개 텍스트 채널 ID를 설정한다. 해당 서버의 @everyone이 채널과 메시지 기록을 볼 수 있어야 하며 봇에는 메시지 보내기와 링크 임베드 권한이 필요하다. Discord 자체 환영 메시지를 사용하던 서버는 시스템 메시지 설정에서 새 멤버 환영을 꺼서 중복을 방지할 수 있다.
+Discord Developer Portal에서 Server Members Intent를 켜고 `DISCORD_MEMBER_JOIN_CHANNEL_ID`에는 입장 채널, `DISCORD_MEMBER_LEAVE_CHANNEL_ID`에는 퇴장 채널의 ID를 설정한다. 두 ID는 서로 다른 공개 텍스트 채널을 가리켜야 한다. 해당 서버의 @everyone이 두 채널과 메시지 기록을 볼 수 있어야 하며 봇에는 메시지 보내기와 링크 임베드 권한이 필요하다. Discord 자체 환영 메시지를 사용하던 서버는 시스템 메시지 설정에서 새 멤버 환영을 꺼서 중복을 방지할 수 있다.
 
 카드는 멘션 알림 없이 프로필 사진, 표시 이름, 계정 생성 시각, 서버 가입 시각과 입장·퇴장 당시 서버 인원(봇 포함)을 보여 준다. 퇴장 카드는 릴레이가 이벤트를 받은 시각을 표시한다. Discord가 가입 시각을 제공하지 않으면 확인 불가로 표시한다. 입장 카드의 초대자는 단일 초대의 사용 횟수가 한 번 증가한 경우에만 추정으로 표시한다. 여러 명이 동시에 입장하거나 초대 정보가 불완전하면 확인 불가로 표시한다.
 
-공개 채널을 설정하면 입장·퇴장 카드 모두 이 채널에만 게시한다. 기존 설정인 `DISCORD_JOIN_LOG_CHANNEL_ID`만 사용하는 배포는 운영자 전용 채널에 입장 카드만 게시한다.
+입장·퇴장 채널을 따로 설정하면 각 이벤트의 카드가 지정된 채널에 한 번 게시된다. 분리 설정을 비워 둔 기존 배포는 `DISCORD_MEMBER_ACTIVITY_CHANNEL_ID`에 두 카드를 함께 게시한다. `DISCORD_JOIN_LOG_CHANNEL_ID`만 사용하는 배포는 운영자 전용 채널에 입장 카드만 게시한다.
 
 ## HTTP 계약
 

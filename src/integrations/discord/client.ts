@@ -16,6 +16,7 @@ export interface DiscordConfig {
   helpForumIds: readonly string[];
   legacyHelpForumId?: string;
   joinLogChannelId?: string;
+  memberChannels?: { join: string; leave: string };
   memberActivityChannelId?: string;
   qnaForumId?: string | undefined;
 }
@@ -191,10 +192,10 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
-      ...(config.memberActivityChannelId || config.joinLogChannelId ? [GatewayIntentBits.GuildMembers] : []),
+      ...(config.memberChannels || config.memberActivityChannelId || config.joinLogChannelId ? [GatewayIntentBits.GuildMembers] : []),
       ...(config.helpForumIds.length ? [GatewayIntentBits.MessageContent] : []),
     ],
-    partials: config.memberActivityChannelId ? [Partials.GuildMember] : [],
+    partials: config.memberChannels || config.memberActivityChannelId ? [Partials.GuildMember] : [],
     allowedMentions: { parse: [], repliedUser: false },
     // Discord responses can be lost after accepting a message. Our queue owns retries.
     rest: { retries: 0, timeout: 15_000 },

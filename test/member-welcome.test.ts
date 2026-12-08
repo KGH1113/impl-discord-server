@@ -9,6 +9,7 @@ import { createDiscord } from "../src/integrations/discord/client";
 
 const config = { guildId: "guild", ownerId: "owner", botId: "bot", joinLogChannelId: "logs" };
 const publicConfig = { ...config, memberActivityChannelId: "public" };
+const splitConfig = { ...publicConfig, memberChannels: { join: "arrivals", leave: "departures" } };
 const view = PermissionFlagsBits.ViewChannel;
 const history = PermissionFlagsBits.ReadMessageHistory;
 const permissions = (bits: bigint) => new PermissionsBitField(bits);
@@ -42,7 +43,7 @@ function publicRoom(bits = view | history) {
 }
 
 test("public cards require both everyone read permissions in the exact configured server and channel", () => {
-  const valid = (room: ReturnType<typeof publicRoom>) => publicMemberChannel(room as unknown as TextChannel, publicConfig);
+  const valid = (room: ReturnType<typeof publicRoom>) => publicMemberChannel(room as unknown as TextChannel, config.guildId, "public");
   expect(valid(publicRoom())).toBe(true);
   expect(valid(publicRoom(view))).toBe(false);
   expect(valid(publicRoom(history))).toBe(false);
@@ -114,7 +115,10 @@ test("simultaneous genuine joins produce separate private cards without guessed 
   expect(events.listenerCount(Events.GuildMemberAdd)).toBe(0);
 });
 
-test("public joins and immediate leaves go to one destination in order, including partial members", async () => {
+test.each([
+  { label: "shared", settings: publicConfig, expected: ["public", "public"] },
+  { label: "separate", settings: splitConfig, expected: ["arrivals", "departures"] },
+])("$label public destinations receive joins and immediate leaves in order, including partial members", async ({ settings, expected }) => {
   const sent: ReturnType<typeof memberCard>[] = [];
   const destinations: string[] = [];
   let complete!: () => void;
@@ -124,15 +128,15 @@ test("public joins and immediate leaves go to one destination in order, includin
     if (sent.length === 2) complete();
   } };
   const events = Object.assign(new EventEmitter(), {
-    user: { id: "bot" }, channels: { fetch: async (id: string) => { destinations.push(id); return room; } },
+    user: { id: "bot" }, channels: { fetch: async (id: string) => { destinations.push(id); return { ...room, id }; } },
   });
-  const stop = bindMemberWelcome(events as unknown as Client, publicConfig);
+  const stop = bindMemberWelcome(events as unknown as Client, settings);
   try {
     events.emit(Events.GuildMemberAdd, member);
     events.emit(Events.GuildMemberRemove, { ...member, joinedTimestamp: null, guild: { ...member.guild, memberCount: 7 } });
     await done;
     const [arrival, departure] = sent;
-    expect(destinations).toEqual(["public", "public"]);
+    expect(destinations).toEqual([...expected]);
     expect(arrival!.embeds[0]!.title).toBe("멤버 입장 · 현재 8명");
     const embed = departure!.embeds[0]!;
     expect(embed.title).toBe("멤버 퇴장 · 현재 7명");
@@ -148,14 +152,35 @@ test("public joins and immediate leaves go to one destination in order, includin
   expect(events.listenerCount(Events.GuildMemberRemove)).toBe(0);
 });
 
-test("member intent follows either destination and partial member events are enabled for public cards only", async () => {
-  for (const [joinLogChannelId, memberActivityChannelId] of [[undefined, undefined], ["logs", undefined], [undefined, "public"], ["logs", "public"]]) {
-    const relay = createDiscord({ ...config, joinLogChannelId, memberActivityChannelId,
+test("a hidden split departure channel does not redirect to the arrival, combined or private log", async () => {
+  const fetched: string[] = [];
+  const sent: string[] = [];
+  const events = Object.assign(new EventEmitter(), {
+    user: { id: "bot" }, channels: { fetch: async (id: string) => {
+      fetched.push(id);
+      return { ...publicRoom(0n), id, send: () => sent.push(id) };
+    } },
+  });
+  const stop = bindMemberWelcome(events as unknown as Client, splitConfig);
+  events.emit(Events.GuildMemberRemove, member);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await stop();
+  expect(fetched).toEqual(["departures"]);
+  expect(sent).toBeEmpty();
+});
+
+test("member intent and partials follow the configured public and private routes", async () => {
+  for (const routes of [
+    {}, { joinLogChannelId: "logs" }, { memberActivityChannelId: "public" },
+    { memberChannels: splitConfig.memberChannels }, splitConfig,
+  ]) {
+    const relay = createDiscord({ guildId: "guild", botId: "bot", ownerId: "owner", ...routes,
       token: "fixture", channelIds: [], helpForumIds: [] }, {
       enqueue() { return "queued"; }, nextReactions: () => [], markReaction() {}, deferReaction() {},
     });
-    expect(relay.client.options.intents.has(GatewayIntentBits.GuildMembers)).toBe(Boolean(joinLogChannelId || memberActivityChannelId));
-    expect(relay.client.options.partials?.includes(Partials.GuildMember)).toBe(Boolean(memberActivityChannelId));
+    const publicCards = "memberChannels" in routes || "memberActivityChannelId" in routes;
+    expect(relay.client.options.intents.has(GatewayIntentBits.GuildMembers)).toBe(publicCards || "joinLogChannelId" in routes);
+    expect(relay.client.options.partials?.includes(Partials.GuildMember)).toBe(publicCards);
     await relay.stop();
   }
 });

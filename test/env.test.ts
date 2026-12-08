@@ -14,6 +14,18 @@ test("product help forums and the existing help forum share one validated intake
   expect(() => loadConfig({ ...base, DISCORD_HELP_FORUM_IDS: `${product},oops` })).toThrow("DISCORD_HELP_FORUM_IDS");
 });
 
+test("split member cards require a complete pair of distinct channel IDs even with a shared fallback", () => {
+  const join = "100000000000000001", leave = "100000000000000002";
+  const base = { ARLO_RELAY_TOKEN: "w".repeat(40), DISCORD_TOKEN: "fixture", DISCORD_GUILD_ID: join,
+    DISCORD_BOT_ID: join, DISCORD_OWNER_ID: join, DISCORD_CHANNEL_IDS: join, DISCORD_MEMBER_ACTIVITY_CHANNEL_ID: join };
+  expect(loadConfig(base).discord.memberChannels).toBeUndefined();
+  expect(() => loadConfig({ ...base, DISCORD_MEMBER_JOIN_CHANNEL_ID: join })).toThrow("two different channels");
+  expect(() => loadConfig({ ...base, DISCORD_MEMBER_LEAVE_CHANNEL_ID: leave })).toThrow("two different channels");
+  expect(() => loadConfig({ ...base, DISCORD_MEMBER_JOIN_CHANNEL_ID: join, DISCORD_MEMBER_LEAVE_CHANNEL_ID: join })).toThrow("two different channels");
+  expect(loadConfig({ ...base, DISCORD_MEMBER_JOIN_CHANNEL_ID: join, DISCORD_MEMBER_LEAVE_CHANNEL_ID: leave }).discord.memberChannels)
+    .toEqual({ join, leave });
+});
+
 test("release delivery is optional and uses a separate database beside the existing queue", () => {
   const id = "1111111111111111111";
   const base = {
