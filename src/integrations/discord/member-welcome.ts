@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DiscordConfig } from "./client";
+import { adminOnlyChannel } from "./admin-channel";
 import {
-  ChannelType, Events, OverwriteType, PermissionFlagsBits, escapeMarkdown,
+  ChannelType, Events, PermissionFlagsBits, escapeMarkdown,
   type Client, type Guild, type GuildMember, type PartialGuildMember, type TextChannel,
 } from "discord.js";
 
@@ -39,17 +40,7 @@ async function snapshot(guild: Guild): Promise<InviteUses | undefined> {
 }
 
 export function privateJoinLog(room: TextChannel, config: WelcomeConfig): boolean {
-  const { Administrator, ViewChannel } = PermissionFlagsBits;
-  const overwrites = room.permissionOverwrites.cache;
-  if (room.guildId !== config.guildId || room.guild.ownerId !== config.ownerId ||
-      room.id !== config.joinLogChannelId || room.guild.roles.everyone.permissions.has(Administrator) ||
-      !overwrites.get(room.guildId)?.deny.has(ViewChannel)) return false;
-  return overwrites.every(rule => {
-    if (!rule.allow.has(ViewChannel)) return true;
-    if (rule.type === OverwriteType.Member) return rule.id === config.ownerId || rule.id === config.botId;
-    const role = room.guild.roles.cache.get(rule.id);
-    return role?.permissions.has(Administrator) === true || role?.tags?.botId === config.botId;
-  });
+  return adminOnlyChannel(room, config.guildId, config.ownerId, config.botId, config.joinLogChannelId);
 }
 
 export function publicMemberChannel(room: TextChannel, guildId: string, channelId: string): boolean {

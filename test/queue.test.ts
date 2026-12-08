@@ -27,17 +27,17 @@ const url = "https://discord.com/channels/11/101/55";
 const success = async () => url;
 
 describe("durable relay queue", () => {
-  test("duplicate gateway deliveries do not count twice; limits survive another connection", () => {
+  test("queues a burst from one member and deduplicates repeated deliveries across connections", () => {
     const path = persistent();
     const a = connect(path);
     const b = connect(path);
     const now = Date.now();
-    expect(a.enqueue(question, now)).toBe("queued");
-    expect(b.enqueue(question, now)).toBe("duplicate");
-    for (const id of ["2", "3"]) expect(a.enqueue({ ...question, id }, now)).toBe("queued");
-    expect(b.enqueue({ ...question, id: "4" }, now + 299_999)).toBe("limited");
-    expect(b.enqueue({ ...question, id: "4" }, now + 300_000)).toBe("queued");
-    expect(a.pending().map(q => q.request_id)).toEqual(["1", "2", "3"]);
+    const ids = ["1", "2", "3", "4", "5", "6"];
+    for (const id of ids) {
+      expect(a.enqueue({ ...question, id }, now)).toBe("queued");
+      expect(b.enqueue({ ...question, id }, now)).toBe("duplicate");
+    }
+    expect(b.pending(ids.length).map(q => q.request_id)).toEqual(ids);
   });
 
   test("same answer returns durable receipt across connections and different answer conflicts", async () => {

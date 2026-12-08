@@ -3,7 +3,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-const FIVE_MINUTES = 5 * 60_000;
 const LEASE_MS = 2 * 60_000;
 const PROCESSING_LEASE_MS = 10 * 60_000;
 const RETRY_DELAY_MS = 60_000;
@@ -115,19 +114,13 @@ export class Queue {
     }).immediate();
   }
 
-  enqueue(input: Question, now = Date.now()): "queued" | "duplicate" | "limited" {
-    return this.db.transaction(() => {
-      if (this.db.query("SELECT 1 FROM questions WHERE id = ?").get(input.id)) return "duplicate" as const;
-      const recent = this.db.query(`
-        SELECT id FROM questions WHERE author_id = ? AND created_at > ? LIMIT 3
-      `).all(input.authorId, now - FIVE_MINUTES);
-      if (recent.length >= 3) return "limited" as const;
-      this.db.query(`
-        INSERT INTO questions (id, channel_id, author_id, question, created_at, ready_at, reaction_status, reaction_due_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)
-      `).run(input.id, input.channelId, input.authorId, input.question, now, now, now);
-      return "queued" as const;
-    }).immediate();
+  enqueue(input: Question, now = Date.now()): "queued" | "duplicate" {
+    const result = this.db.query(`
+      INSERT INTO questions (id, channel_id, author_id, question, created_at, ready_at, reaction_status, reaction_due_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(input.id, input.channelId, input.authorId, input.question, now, now, now);
+    return result.changes === 1 ? "queued" : "duplicate";
   }
 
   beginProcessing(id: string): { request_id: string; status: "processing" } {

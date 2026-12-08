@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { createApp } from "./app";
 import { loadConfig } from "./config/env";
 import { createDiscord } from "./integrations/discord/client";
+import { openMessageSnapshots } from "./integrations/discord/message-snapshots";
 import { createAnnouncementApproval } from "./integrations/discord/announcement-approval";
 import { createAnnouncementDrafts } from "./modules/announcements/announcement-drafts.service";
 import { createAnnouncements } from "./modules/announcements/announcements.service";
@@ -15,7 +16,8 @@ export async function startDaemon() {
   process.umask(0o077);
   const config = loadConfig();
   const queue = new Queue(config.databasePath);
-  const discord = createDiscord(config.discord, queue);
+  const snapshots = config.discord.serverLogChannelId ? openMessageSnapshots(config.databasePath) : undefined;
+  const discord = createDiscord(config.discord, queue, snapshots);
   const announcements = createAnnouncements(config, discord.client);
   const approval = createAnnouncementApproval(discord.client, config.discord);
   const drafts = createAnnouncementDrafts(config, announcements.publish, approval.resolveProduct);
@@ -61,6 +63,7 @@ export async function startDaemon() {
         } finally {
           drafts.close();
           announcements.close();
+          snapshots?.close();
           queue.close();
         }
       }

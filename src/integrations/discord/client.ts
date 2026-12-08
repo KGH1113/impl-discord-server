@@ -6,6 +6,12 @@ import { HttpError, PostNotSentError, type PostInput, type Queue } from "../../m
 import { productNames } from "../../config/products";
 import { createReactionSync, updateStatusReaction } from "./status-reactions";
 import { bindMemberWelcome } from "./member-welcome";
+import { bindMemberRole } from "./member-role";
+import { bindServerLog, createAdminLogWriter } from "./server-log";
+import { bindMessageLog } from "./message-log";
+import { bindVoiceLog } from "./voice-log";
+import { bindMemberActivityLog } from "./member-activity-log";
+import type { MessageSnapshots } from "./message-snapshots";
 
 export interface DiscordConfig {
   token: string;
@@ -16,6 +22,8 @@ export interface DiscordConfig {
   helpForumIds: readonly string[];
   legacyHelpForumId?: string;
   joinLogChannelId?: string;
+  memberRoleId?: string;
+  serverLogChannelId?: string;
   memberChannels?: { join: string; leave: string };
   memberActivityChannelId?: string;
   qnaForumId?: string | undefined;
@@ -188,12 +196,13 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.name : "unknown error";
 }
 
-export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue" | "nextReactions" | "markReaction" | "deferReaction">) {
+export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue" | "nextReactions" | "markReaction" | "deferReaction">, snapshots?: MessageSnapshots) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
-      ...(config.memberChannels || config.memberActivityChannelId || config.joinLogChannelId ? [GatewayIntentBits.GuildMembers] : []),
-      ...(config.helpForumIds.length ? [GatewayIntentBits.MessageContent] : []),
+      ...(config.serverLogChannelId ? [GatewayIntentBits.GuildModeration, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessageReactions] : []),
+      ...(config.serverLogChannelId || config.memberRoleId || config.memberChannels || config.memberActivityChannelId || config.joinLogChannelId ? [GatewayIntentBits.GuildMembers] : []),
+      ...(config.helpForumIds.length || config.serverLogChannelId ? [GatewayIntentBits.MessageContent] : []),
     ],
     partials: config.memberChannels || config.memberActivityChannelId ? [Partials.GuildMember] : [],
     allowedMentions: { parse: [], repliedUser: false },
@@ -202,6 +211,12 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   });
   let verified = false;
   const stopWelcome = bindMemberWelcome(client, config);
+  const stopMemberRole = bindMemberRole(client, config);
+  const writeLog = createAdminLogWriter(client, config);
+  const stopServerLog = bindServerLog(client, config, writeLog);
+  const stopMessageLog = bindMessageLog(client, config, writeLog, snapshots);
+  const stopVoiceLog = bindVoiceLog(client, config, writeLog);
+  const stopMemberActivityLog = bindMemberActivityLog(client, config, writeLog);
   const reactions = createReactionSync(queue, ready, async (job, signal) => {
     const room = await client.channels.fetch(job.channel_id, { force: true });
     if (!room || room.isDMBased() || !allowsRoom(config, room) || client.user?.id !== config.botId) {
@@ -238,8 +253,6 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
       id: message.id, channelId: channel.id, authorId: message.author.id, question: await encodeQuestion(config, message, question),
     });
     if (status === "queued") void reactions.kick();
-    if (status !== "limited") return;
-    await notice(message, "지금은 질문을 더 접수할 수 없어요. 잠시 후 다시 시도해 주세요. / Please try again shortly.");
   }
   client.on(Events.MessageCreate, message => {
     void accept(message).catch(error => console.error("Discord intake failed:", describeError(error)));
@@ -352,7 +365,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   }
   return { client, start, ready, post, async stop() {
     verified = false;
-    await Promise.all([stopWelcome(), reactions.stop()]);
+    await Promise.all([stopWelcome(), stopMemberRole(), stopServerLog(), stopMessageLog(), stopVoiceLog(), stopMemberActivityLog(), reactions.stop()]);
     await client.destroy();
   } };
 }
