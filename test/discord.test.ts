@@ -65,7 +65,11 @@ test("escalation can only ping the configured owner and retains the entire answe
   expect(report.allowed_mentions).toEqual({ parse: [], replied_user: false, users: [config.ownerId] });
 });
 
-test.each(config.helpForumIds)("public support starters and verified Arlo follow-ups in forum %s", async forumId => {
+test.each([
+  { forumId: config.legacyHelpForumId, tagged: false },
+  { forumId: config.helpForumIds[1]!, tagged: false },
+  { forumId: config.helpForumIds[1]!, tagged: true },
+])("public support starters and verified Arlo follow-ups %o", async ({ forumId, tagged }) => {
   const queue = new Queue(":memory:");
   const relay = createDiscord(config, {
     enqueue: input => queue.enqueue(input), nextReactions: () => [], markReaction() {}, deferReaction() {},
@@ -80,9 +84,16 @@ test.each(config.helpForumIds)("public support starters and verified Arlo follow
   const forum = { type: ChannelType.GuildForum, nsfw: false, guild: { roles: { everyone: {} } },
     permissionsFor: () => ({ has: () => true }) };
   const parent = { ...forum, id: forumId, guildId: config.guildId, parentId: "category",
-    parent: { id: "category", guildId: config.guildId, type: ChannelType.GuildCategory, name: "TUFReplay" } };
-  const channel = { ...thread, parentId: forumId, parent, name: "Playback", isThread: () => true };
-  const productContext = forumId === config.legacyHelpForumId ? {} : { product: "TUFReplay", product_forum_id: forumId };
+    availableTags: tagged ? [
+      { id: "replay", name: "TUFReplay 질문" }, { id: "element", name: "Element 버그" }, { id: "solved", name: "Solved · 해결" },
+    ] : [],
+    parent: { id: "category", guildId: config.guildId, type: ChannelType.GuildCategory, name: tagged ? "Projects" : "TUFReplay" } };
+  const channel = { ...thread, parentId: forumId, parent, name: "Playback", isThread: () => true,
+    appliedTags: tagged ? ["element", "solved"] : [] };
+  const productContext = forumId === config.legacyHelpForumId ? {} : {
+    product: tagged ? "Element" : "TUFReplay", product_forum_id: forumId,
+    ...(tagged ? { help_topics: [{ product: "Element", kind: "bug" }] } : {}),
+  };
   const member = { id: "700000000000000001", bot: false };
   const original = { id: question.messageId, channel_id: thread.id, author: member, content: "Playback skips." };
   const receipt = { id: "700000000000000002", channel_id: thread.id, author: { id: config.botId, bot: true },
@@ -133,6 +144,19 @@ test.each(config.helpForumIds)("public support starters and verified Arlo follow
     const starter = queue.pending(10).find(q => q.request_id === channel.id)!.question;
     expect(starter).toBe(forumId === config.legacyHelpForumId ? "Playback\n\nHow do I install it?"
       : JSON.stringify({ ...productContext, member_question: "Playback\n\nHow do I install it?" }));
+    if (tagged) {
+      for (const [id, tags, topics] of [
+        ["multi", ["replay", "element"], [{ product: "TUFReplay", kind: "question" }, { product: "Element", kind: "bug" }]],
+        ["existing", ["solved"], []],
+      ] as const) {
+        await emit({ id, channel: { ...channel, appliedTags: tags }, content: `<@${config.botId}> More information`,
+          type: MessageType.Default, author: { id, bot: false }, reference: null });
+        const extra = queue.pending(10).find(q => q.request_id === id)!;
+        expect(JSON.parse(extra.question)).toEqual({
+          product_forum_id: forumId, help_topics: topics, member_question: "More information",
+        });
+      }
+    }
   } finally {
     await relay.stop();
     queue.close();

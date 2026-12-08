@@ -1,15 +1,14 @@
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { Config } from "../../config/env";
+import { productNames } from "../../config/products";
 import { HttpError } from "../support/queue.service";
 import type { AnnouncementInput } from "./announcements.service";
 
 const hour = 60 * 60 * 1000;
 const day = 24 * hour;
 const lease = 2 * 60 * 1000;
-const products = new Set([
-  "TUFReplay", "Element", "EnhancedCountdown", "TUFHelperLite", "TUFExtension", "web-adofai", "IMPL Pings"
-]);
+const products = new Set([...productNames, "IMPL Pings"]);
 
 export interface DraftInput {
   request_id: string;

@@ -37,6 +37,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ownerId: snowflake("DISCORD_OWNER_ID"), token: required("DISCORD_TOKEN").replace(/^Bot\s+/i, ""),
     channelIds: ids("DISCORD_CHANNEL_IDS"), helpForumIds: [...helpForumIds], legacyHelpForumId: legacyHelpForum,
     qnaForumId: optionalId("DISCORD_QNA_FORUM_ID"),
+    joinLogChannelId: optionalId("DISCORD_JOIN_LOG_CHANNEL_ID"),
     announcementChannelId: optionalId("DISCORD_ANNOUNCEMENT_CHANNEL_ID"),
     pingRoleIds: ids("DISCORD_PING_ROLE_IDS")
   };

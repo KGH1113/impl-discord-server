@@ -3,7 +3,9 @@ import {
   PermissionFlagsBits, Routes, type APIMessage, type Message, type GuildBasedChannel,
 } from "discord.js";
 import { HttpError, PostNotSentError, type PostInput, type Queue } from "../../modules/support/queue.service";
+import { productNames } from "../../config/products";
 import { createReactionSync, updateStatusReaction } from "./status-reactions";
+import { bindMemberWelcome } from "./member-welcome";
 
 export interface DiscordConfig {
   token: string;
@@ -13,6 +15,7 @@ export interface DiscordConfig {
   channelIds: readonly string[];
   helpForumIds: readonly string[];
   legacyHelpForumId?: string;
+  joinLogChannelId?: string;
   qnaForumId?: string | undefined;
 }
 
@@ -138,6 +141,13 @@ async function intakeQuestion(config: DiscordConfig, message: Message<true>) {
   };
 }
 
+const helpTopics = new Map<string, { product: string; kind: string }>();
+for (const product of productNames) {
+  for (const [name, kind] of Object.entries({ 질문: "question", 버그: "bug", 제안: "idea" })) {
+    helpTopics.set(product + " " + name, { product, kind });
+  }
+}
+
 async function encodeQuestion(config: DiscordConfig, message: Message<true>, question: NonNullable<Awaited<ReturnType<typeof intakeQuestion>>>) {
   const thread = message.channel;
   if (thread.type !== ChannelType.PublicThread || !thread.parentId ||
@@ -145,16 +155,28 @@ async function encodeQuestion(config: DiscordConfig, message: Message<true>, que
     return typeof question === "string" ? question : JSON.stringify(question);
   }
   const forum = thread.parent ?? await message.guild.channels.fetch(thread.parentId).catch(() => null);
+  const member = typeof question === "string" ? { member_question: question } : question;
   let product: string | undefined;
-  if (forum?.type === ChannelType.GuildForum && forum.id === thread.parentId && forum.guildId === config.guildId && forum.parentId) {
-    const category = forum.parent ?? await message.guild.channels.fetch(forum.parentId).catch(() => null);
-    if (category?.type === ChannelType.GuildCategory && category.id === forum.parentId && category.guildId === config.guildId) {
-      product = category.name;
+  if (forum?.type === ChannelType.GuildForum && forum.id === thread.parentId && forum.guildId === config.guildId) {
+    const topics = forum.availableTags.flatMap(tag => {
+      const topic = helpTopics.get(tag.name);
+      return topic ? [{ id: tag.id, topic }] : [];
+    });
+    if (topics.length) {
+      // Preserve the product/kind pairing when a member selects several tags.
+      const selected = topics.filter(tag => thread.appliedTags.includes(tag.id)).map(tag => tag.topic);
+      const products = new Set(selected.map(tag => tag.product));
+      return JSON.stringify({ product: products.size === 1 ? selected[0]!.product : undefined,
+        product_forum_id: forum.id, help_topics: selected, ...member });
+    }
+    if (forum.parentId) {
+      const category = forum.parent ?? await message.guild.channels.fetch(forum.parentId).catch(() => null);
+      if (category?.type === ChannelType.GuildCategory && category.id === forum.parentId && category.guildId === config.guildId) {
+        product = category.name;
+      }
     }
   }
-  return JSON.stringify({
-    product, product_forum_id: thread.parentId, ...(typeof question === "string" ? { member_question: question } : question),
-  });
+  return JSON.stringify({ product, product_forum_id: thread.parentId, ...member });
 }
 
 function describeError(error: unknown): string {
@@ -166,6 +188,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
+      ...(config.joinLogChannelId ? [GatewayIntentBits.GuildMembers] : []),
       ...(config.helpForumIds.length ? [GatewayIntentBits.MessageContent] : []),
     ],
     allowedMentions: { parse: [], repliedUser: false },
@@ -173,6 +196,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
     rest: { retries: 0, timeout: 15_000 },
   });
   let verified = false;
+  const stopWelcome = bindMemberWelcome(client, config);
   const reactions = createReactionSync(queue, ready, async (job, signal) => {
     const room = await client.channels.fetch(job.channel_id, { force: true });
     if (!room || room.isDMBased() || !allowsRoom(config, room) || client.user?.id !== config.botId) {
@@ -226,7 +250,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   client.on(Events.Error, error => console.error("Discord client error:", describeError(error)));
   client.on(Events.ShardError, error => console.error("Discord gateway error:", describeError(error)));
   client.on(Events.ShardDisconnect, event => {
-    if (event.code === 4014) console.error("Discord rejected gateway intents (4014). Enable Message Content Intent for automatic forum questions.");
+    if (event.code === 4014) console.error("Discord rejected a privileged gateway intent. Check Message Content for forums and Server Members for the join log.");
     else if (event.code !== 1000) console.warn("Discord gateway disconnected:", event.code);
   });
 
@@ -254,7 +278,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
       verified = false;
       await client.destroy();
       if (error instanceof Error && /disallowed intents|4014/i.test(error.message)) {
-        throw new Error("Discord rejected the configured intents. Enable Message Content Intent to receive forum questions.");
+        throw new Error("Discord rejected the configured intents. Check Message Content for forums and Server Members for the join log.");
       }
       throw error;
     } finally {
@@ -323,7 +347,7 @@ export function createDiscord(config: DiscordConfig, queue: Pick<Queue, "enqueue
   }
   return { client, start, ready, post, async stop() {
     verified = false;
-    await reactions.stop();
+    await Promise.all([stopWelcome(), reactions.stop()]);
     await client.destroy();
   } };
 }
