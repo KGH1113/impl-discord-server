@@ -2,12 +2,15 @@
 
 import argparse
 import fcntl
+import http.client
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 
 ORIGIN = "http://127.0.0.1:8080"
@@ -64,6 +67,30 @@ def run(*command):
     subprocess.run(command, check=True)
 
 
+def wait_for_origin(host, port=8080, timeout=15):
+    # systemctl returns after sending HUP. An old Nginx worker can still
+    # serve the default vhost until the master has started its replacements.
+    deadline = time.monotonic() + timeout
+    while True:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            connection.request("GET", "/ready", headers={"Host": host, "Connection": "close"})
+            response = connection.getresponse()
+            last = f"HTTP {response.status}"
+            if response.status == 200:
+                body = json.loads(response.read(1024))
+                if isinstance(body, dict) and body.get("ready") is True:
+                    return
+                last = "HTTP 200 without relay readiness"
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            last = type(exc).__name__
+        finally:
+            connection.close()
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Nginx did not route {host}/ready to the relay ({last})")
+        time.sleep(0.2)
+
+
 def install(host):
     SITE = Path("/etc/nginx/sites-available") / host
     LINK = Path("/etc/nginx/sites-enabled") / host
@@ -89,7 +116,7 @@ def install(host):
         if changed_site or changed_link:
             run("systemctl", "reload", "nginx")
             nginx_reloaded = True
-        run("curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "-H", f"Host: {host}", f"{ORIGIN}/ready")
+        wait_for_origin(host)
         if new != old:
             if CONFIG.read_text() != old:
                 raise RuntimeError("Tunnel config changed during installation")

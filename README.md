@@ -69,9 +69,10 @@ journalctl --user -u arlo-relay -n 50 --no-pager
 curl -fsS http://127.0.0.1:4328/ready
 ```
 
-공개 경로는 Cloudflare Tunnel → Nginx(`127.0.0.1:8080`) → 컨테이너(`127.0.0.1:4328`) 순서다. 최초 한 번 홈서버에서 확정한 호스트명을 지정해 라우팅을 연결한다. 배포할 때마다 Nginx나 공용 터널을 재시작할 필요는 없다.
+운영 호스트는 `discord.impl1113.dev`다. 공개 경로는 Cloudflare Tunnel → Nginx(`127.0.0.1:8080`) → 컨테이너(`127.0.0.1:4328`) 순서다. 최초 한 번 홈서버에서 라우팅을 연결한다. 이후 앱 배포는 Nginx와 공용 터널을 재시작하지 않는다.
 
 ```sh
+RELAY_HOSTNAME=discord.impl1113.dev
 sudo python3 ~/.local/share/arlo-relay/current/deploy/install-routing.py --hostname "$RELAY_HOSTNAME"
 cloudflared tunnel route dns impl1113-home "$RELAY_HOSTNAME"
 curl -fsS "https://$RELAY_HOSTNAME/ready"
