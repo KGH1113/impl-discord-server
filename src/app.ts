@@ -8,6 +8,7 @@ import { createRelayAccess, RELAY_BODY_LIMIT, RELEASE_BODY_LIMIT } from "./plugi
 type Dependencies = {
   token: string;
   ownerToken?: string;
+  testAccess?: (request: Request) => Promise<Response>;
   queue: Parameters<typeof supportRoute>[0];
   ready(): boolean;
   post: Parameters<typeof supportRoute>[1];
@@ -20,7 +21,7 @@ export function createApp(deps: Dependencies, releasesApp?: Pick<Elysia, "handle
     strictPath: true,
     serve: { maxRequestBodySize: releasesApp ? RELEASE_BODY_LIMIT : RELAY_BODY_LIMIT, idleTimeout: 60 }
   })
-    .use(createRelayAccess(deps.token, deps.ownerToken, !!releasesApp))
+    .use(createRelayAccess(deps.token, deps.ownerToken, !!releasesApp, deps.testAccess))
     .onError(({ code, error, set }) => {
       if (error instanceof HttpError) {
         set.status = error.status;

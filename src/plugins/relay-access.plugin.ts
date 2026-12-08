@@ -29,7 +29,8 @@ async function relayBodyTooLarge(request: Request) {
   }
 }
 
-export function createRelayAccess(token: string, ownerToken: string | undefined, releasesEnabled: boolean) {
+export function createRelayAccess(token: string, ownerToken: string | undefined, releasesEnabled: boolean,
+  testAccess?: (request: Request) => Promise<Response>) {
   const worker = digest(token);
   const owner = ownerToken ? digest(ownerToken) : undefined;
   const recent = new Map<string, number[]>();
@@ -60,6 +61,9 @@ export function createRelayAccess(token: string, ownerToken: string | undefined,
       return { error: "Unknown endpoint" };
     }
     const supplied = request.headers.get("authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1];
+    if (testAccess && supplied?.startsWith("arlo_test_")) {
+      return testAccess(request);
+    }
     const credential = supplied ? digest(supplied) : undefined;
     const isOwner = !!(owner && credential && timingSafeEqual(owner, credential));
     const isWorker = !!(credential && timingSafeEqual(worker, credential));

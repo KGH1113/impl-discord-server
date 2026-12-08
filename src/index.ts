@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import { createApp } from "./app";
 import { loadConfig } from "./config/env";
 import { createDiscord } from "./integrations/discord/client";
@@ -5,6 +6,7 @@ import { createAnnouncements } from "./modules/announcements/announcements.servi
 import { createGithubReleasesModule } from "./modules/github-releases/github-releases.route";
 import { createSearch } from "./modules/search/search.service";
 import { Queue } from "./modules/support/queue.service";
+import { createTestAccess } from "./modules/test-access/test-access";
 
 export async function startDaemon() {
   process.umask(0o077);
@@ -15,6 +17,9 @@ export async function startDaemon() {
   const releases = config.githubReleases ? createGithubReleasesModule(config.githubReleases) : undefined;
   const app = createApp({
     token: config.token, ownerToken: config.ownerToken, queue,
+    testAccess: createTestAccess(queue, discord.post, {
+      guildOwnerId: config.discord.ownerId, grantPath: join(dirname(config.databasePath), "test-grant.json")
+    }),
     ready: discord.ready, post: discord.post,
     search: createSearch(discord.client, config.discord), publish: announcements.publish
   }, releases?.app);

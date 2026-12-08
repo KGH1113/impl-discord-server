@@ -32,6 +32,15 @@ export interface PostInput {
   escalate?: boolean;
 }
 
+type TestRequestScope = {
+  channelId: string; authorId: string; question: string; issuedAt: number; expiresAt: number;
+};
+type TestRequestRow = {
+  request_id: string; channel_id: string; author_id: string; question: string;
+  answer: string | null; message_url: string | null;
+  acknowledged: number; pending: number; escalate: number;
+};
+
 type Pending = { request_id: string; channel_id: string; author_id: string; question: string; answer_to_retry?: string; escalate?: boolean };
 type Receipt = { request_id: string; question: string; answer: string; message_url: string };
 type Claim = { postedUrl: string } | { channelId: string; token: string; reconcileOnly: boolean };
@@ -74,6 +83,11 @@ export class Queue {
         WHERE message_url IS NULL;
       CREATE INDEX IF NOT EXISTS questions_unreported ON questions(posted_at)
         WHERE message_url IS NOT NULL AND acknowledged_at IS NULL;
+      CREATE TABLE IF NOT EXISTS test_request_bindings (
+        scope_hash TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      ) STRICT;
     `);
     this.db.transaction(() => {
       const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(questions)").all();
@@ -109,6 +123,32 @@ export class Queue {
     `).all(now, now, pageSize(limit));
     return rows.map(({ answer, escalate, ...question }) =>
       answer === null ? question : { ...question, answer_to_retry: answer, escalate: Boolean(escalate) });
+  }
+
+  findTestRequest(scope: TestRequestScope) {
+    const { channelId, authorId, question, issuedAt, expiresAt } = scope;
+    const now = Date.now();
+    if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) || now < issuedAt || now >= expiresAt) return null;
+    const hash = createHash("sha256").update(JSON.stringify([channelId, authorId, question, issuedAt, expiresAt])).digest("hex");
+    return this.db.transaction(() => {
+      // Persist the first match: replies, acknowledgements, or a delayed gateway
+      // event with an earlier timestamp must never move a grant to another ID.
+      this.db.query(`
+        INSERT OR IGNORE INTO test_request_bindings (scope_hash, request_id, expires_at)
+        SELECT ?, id, ? FROM questions
+        WHERE author_id = ? AND channel_id = ? AND question = ? AND created_at BETWEEN ? AND ?
+        ORDER BY created_at, id LIMIT 1
+      `).run(hash, expiresAt, authorId, channelId, question, issuedAt, expiresAt);
+      const row = this.db.query<TestRequestRow, [number, number, string]>(`
+        SELECT q.id AS request_id, q.channel_id, q.author_id, q.question, q.answer, q.message_url, q.escalate,
+          q.acknowledged_at IS NOT NULL AS acknowledged,
+          (q.message_url IS NULL AND q.ready_at <= ? AND q.lease_until <= ?) AS pending
+        FROM test_request_bindings b JOIN questions q ON q.id = b.request_id
+        WHERE b.scope_hash = ?
+      `).get(now, now, hash);
+      if (!row) return null;
+      return { ...row, pending: Boolean(row.pending), acknowledged: Boolean(row.acknowledged), escalate: Boolean(row.escalate) };
+    }).immediate();
   }
 
   private claim(id: string, answer: string, hash: string, escalate: boolean): Claim {
@@ -185,6 +225,7 @@ export class Queue {
   }
 
   cleanup(now = Date.now()): number {
+    this.db.query("DELETE FROM test_request_bindings WHERE expires_at <= ?").run(now);
     return this.db.query(`
       UPDATE questions SET question = NULL, answer = NULL, author_id = NULL
       WHERE acknowledged_at <= ? AND question IS NOT NULL
