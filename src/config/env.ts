@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export function loadConfig(env: Record<string, string | undefined> = process.env) {
   function required(name: string) {
@@ -34,9 +34,18 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   };
   if (!discord.helpForumId && !discord.channelIds.length) throw new Error("Configure an intake channel");
   if (discord.pingRoleIds.includes(discord.guildId)) throw new Error("Invalid ping role: everyone");
+  const databasePath = resolve(env.DATABASE_PATH ?? "var/relay.sqlite");
+  const secret = env.GITHUB_RELEASE_SECRET?.trim();
+  const webhookUrl = env.DISCORD_RELEASE_WEBHOOK_URL?.trim();
+  if (Boolean(secret) !== Boolean(webhookUrl)) {
+    throw new Error("Configure both GITHUB_RELEASE_SECRET and DISCORD_RELEASE_WEBHOOK_URL to enable releases");
+  }
+  const githubReleases = secret && webhookUrl
+    ? { secret, webhookUrl, databasePath: join(dirname(databasePath), "github-releases.sqlite") }
+    : undefined;
+  if (githubReleases?.databasePath === databasePath) throw new Error("Release and relay databases must be distinct");
   return {
-    token, ownerToken, discord, port, host: env.HOST ?? "127.0.0.1",
-    databasePath: resolve(env.DATABASE_PATH ?? "var/relay.sqlite")
+    token, ownerToken, discord, port, host: env.HOST ?? "127.0.0.1", databasePath, githubReleases
   };
 }
 export type Config = ReturnType<typeof loadConfig>;

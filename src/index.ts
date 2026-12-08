@@ -1,21 +1,23 @@
-import { createAnnouncements } from "./announcements";
-import { loadConfig } from "./config";
-import { createDiscord } from "./discord";
-import { createApp } from "./http";
-import { Queue } from "./queue";
-import { createSearch } from "./search";
+import { createApp } from "./app";
+import { loadConfig } from "./config/env";
+import { createDiscord } from "./integrations/discord/client";
+import { createAnnouncements } from "./modules/announcements/announcements.service";
+import { createGithubReleasesModule } from "./modules/github-releases/github-releases.route";
+import { createSearch } from "./modules/search/search.service";
+import { Queue } from "./modules/support/queue.service";
 
-async function main() {
+export async function startDaemon() {
   process.umask(0o077);
   const config = loadConfig();
   const queue = new Queue(config.databasePath);
   const discord = createDiscord(config.discord, queue);
   const announcements = createAnnouncements(config, discord.client);
+  const releases = config.githubReleases ? createGithubReleasesModule(config.githubReleases) : undefined;
   const app = createApp({
     token: config.token, ownerToken: config.ownerToken, queue,
     ready: discord.ready, post: discord.post,
     search: createSearch(discord.client, config.discord), publish: announcements.publish
-  });
+  }, releases?.app);
   queue.cleanup();
   const cleanup = setInterval(() => {
     try { queue.cleanup(); } catch { console.error("SQLite retention cleanup failed"); }
@@ -29,9 +31,16 @@ async function main() {
     try {
       if (app.server) await app.stop(false);
     } finally {
-      await discord.stop();
-      announcements.close();
-      queue.close();
+      try {
+        await releases?.close();
+      } finally {
+        try {
+          await discord.stop();
+        } finally {
+          announcements.close();
+          queue.close();
+        }
+      }
     }
   }
   process.once("SIGTERM", () => void shutdown());
@@ -46,7 +55,7 @@ async function main() {
     throw err;
   }
 }
-main().catch(error => {
+if (import.meta.main) startDaemon().catch(error => {
   // Startup errors may originate in third-party clients. Never print request headers or tokens.
   const reason = error instanceof Error ? error.message.replace(/[A-Za-z0-9_./+=-]{28,}/g, "[redacted]") : "unknown error";
   console.error("Relay startup failed:", reason);

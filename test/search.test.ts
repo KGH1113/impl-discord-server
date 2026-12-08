@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { ChannelType, type Client } from "discord.js";
-import type { Config } from "../src/config";
-import { createSearch } from "../src/search";
+import type { Config } from "../src/config/env";
+import { createSearch } from "../src/modules/search/search.service";
 
 const cfg = { guildId: "server", ownerId: "owner", qnaForumId: "qna", helpForumId: "help" } as Config["discord"];
 

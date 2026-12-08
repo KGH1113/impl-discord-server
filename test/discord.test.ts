@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { ChannelType, Events, type Client, type GuildTextBasedChannel } from "discord.js";
-import { allowsRoom, createDiscord, isReceipt, questionText, replyBody } from "../src/discord";
+import { allowsRoom, createDiscord, isReceipt, questionText, replyBody } from "../src/integrations/discord/client";
 
 const config = {
   guildId: "100000000000000001", botId: "200000000000000002", ownerId: "800000000000000008", token: "unused",

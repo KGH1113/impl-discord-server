@@ -28,6 +28,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
+      - name: Check the home server routing migration
+        run: python3 -m unittest discover -s test -p 'test_*.py'
       - name: Build and inspect the production image
         id: build
         shell: bash

@@ -6,4 +6,4 @@ COPY src/ ./src/
 ENV NODE_ENV=production PORT=4328 HOST=0.0.0.0 DATABASE_PATH=/data/relay.sqlite
 USER bun
 EXPOSE 4328
-CMD ["bun", "run", "src/main.ts"]
+CMD ["bun", "run", "src/index.ts"]

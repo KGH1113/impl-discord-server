@@ -2,7 +2,7 @@ import {
   ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType,
   PermissionFlagsBits, Routes, type APIMessage, type Message, type GuildBasedChannel,
 } from "discord.js";
-import { HttpError, PostNotSentError, type PostInput, type Queue } from "./queue";
+import { HttpError, PostNotSentError, type PostInput, type Queue } from "../../modules/support/queue.service";
 
 export interface DiscordConfig {
   token: string;

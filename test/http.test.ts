@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { createApp } from "../src/http";
-import { Queue } from "../src/queue";
+import { Elysia } from "elysia";
+import { createApp } from "../src/app";
+import { Queue } from "../src/modules/support/queue.service";
 
 const token = "s".repeat(48);
 const owner = "o".repeat(48);
 const id = "1111111111111111111";
 const databases: Queue[] = [];
 afterEach(() => { databases.splice(0).forEach(db => db.close()); });
-function fixture() {
+function fixture(releasesApp?: Pick<Elysia, "handle">) {
   const queue = new Queue(":memory:");
   databases.push(queue);
   const posts: string[] = [];
@@ -17,7 +18,7 @@ function fixture() {
     post: async input => { posts.push(input.answer); return url; },
     publish: async () => ({ message_url: url }),
     search: async (scope, query) => ({ scope, query })
-  });
+  }, releasesApp);
   function request(path: string, credential?: string, body?: unknown) {
     const headers = new Headers();
     if (credential) headers.set("Authorization", "Bearer " + credential);
@@ -26,7 +27,7 @@ function fixture() {
       method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body)
     }));
   }
-  return { queue, posts, url, request };
+  return { app, queue, posts, url, request };
 }
 
 test("poll, synchronous publication, lost response retry and private report acknowledgement", async () => {
@@ -60,4 +61,73 @@ test("private routes enforce capabilities before validating input", async () => 
   expect((await request("/search?scope=dm&q=hello", token)).status).toBe(400);
   expect((await request("/search?scope=qna&q=hello", owner)).status).toBe(200);
   expect((await request("/health")).headers.get("cache-control")).toContain("no-store");
+});
+
+test("only exact POST /github/releases reaches the independent raw-body handler", async () => {
+  const captured: Request[] = [];
+  const { app, request } = fixture({ handle: async req => {
+    captured.push(req);
+    if (req.headers.get("x-hub-signature-256") !== "test-signature") {
+      return new Response("Webhook signature required", { status: 401 });
+    }
+    return new Response(await req.arrayBuffer(), { status: 202 });
+  } });
+  const body = Buffer.from(" \n" + "가".repeat(18_000) + "\r\n");
+  const req = new Request("https://example.test/github/releases", {
+    method: "POST", body, headers: { "content-type": "application/json", "x-hub-signature-256": "test-signature" }
+  });
+  const response = await app.handle(req);
+  expect(captured).toEqual([req]);
+  expect(response.status).toBe(202);
+  expect(Buffer.from(await response.arrayBuffer()).equals(body)).toBe(true);
+  expect((await request("/github/releases", owner, {})).status).toBe(401);
+  expect((await request("/github/releases", token, {})).status).toBe(401);
+  for (const path of ["/github/releases/", "/github/%72eleases", "/github/releases/other"]) {
+    expect((await request(path, undefined, {})).status).toBe(404);
+  }
+  expect((await request("/github/releases")).status).toBe(404);
+  expect(captured).toHaveLength(3);
+  expect((await fixture().request("/github/releases", owner, {})).status).toBe(404);
+  const signedOnly = new Request("https://example.test/pending", { headers: { "x-hub-signature-256": "test-signature" } });
+  expect((await app.handle(signedOnly)).status).toBe(401);
+});
+
+test("enabling the webhook preserves relay size limits, including streamed JSON", async () => {
+  const { app } = fixture({ handle: async () => new Response("not used") });
+  const input = new ReadableStream<Uint8Array>({ start(controller) {
+    controller.enqueue(new Uint8Array(12_288));
+    controller.enqueue(new Uint8Array(12_289));
+    controller.close();
+  } });
+  const request = new Request("http://localhost/reply", {
+    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: input
+  });
+  expect(request.headers.get("content-length")).toBeNull();
+  expect((await app.handle(request)).status).toBe(413);
+});
+
+test("Bun socket listener dispatches webhook with original bytes and default auth intact", async () => {
+  let received = 0;
+  const delegated = new Elysia().post("/github/releases", async ({ request }) => {
+    received = (await request.arrayBuffer()).byteLength;
+    return { received };
+  }, { parse: "none" });
+  const { app } = fixture(delegated);
+  app.listen({ port: 0, hostname: "127.0.0.1" });
+  const base = new URL("/", app.server!.url);
+  try {
+    const res = await fetch(new URL("github/releases", base), {
+      method: "POST", headers: { "content-type": "application/json" }, body: "x".repeat(80_000)
+    });
+    expect(res.status).toBe(200);
+    expect(received).toBe(80_000);
+    expect((await fetch(new URL("pending", base))).status).toBe(401);
+    const tooLarge = await fetch(new URL("reply", base), {
+      method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: "x".repeat(80_000)
+    });
+    expect(tooLarge.status).toBe(413);
+  } finally {
+    await app.stop(true);
+  }
 });

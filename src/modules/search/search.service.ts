@@ -1,6 +1,6 @@
 import { ChannelType, PermissionFlagsBits, type Client, type APIMessage } from "discord.js";
-import type { Config } from "./config";
-import { HttpError } from "./queue";
+import type { Config } from "../../config/env";
+import { HttpError } from "../support/queue.service";
 
 export type SearchScope = "help" | "qna";
 

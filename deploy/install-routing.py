@@ -15,20 +15,28 @@ import time
 
 ORIGIN = "http://127.0.0.1:8080"
 CONFIG = Path("/etc/cloudflared/config.yml")
+NGINX = Path("/etc/nginx")
 
-def vhost(host):
-    return f"""server {{
-    listen 127.0.0.1:8080;
-    server_name {host};
-    client_max_body_size 64k;
-    location / {{
-        proxy_pass http://127.0.0.1:4328;
+
+def vhost(host, *, release_route=True):
+    proxy = """        proxy_pass http://127.0.0.1:4328;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
-        proxy_read_timeout 90s;
+        proxy_read_timeout 90s;"""
+    release = f"""    location = /github/releases {{
+        client_max_body_size 4m;
+{proxy}
+    }}
+""" if release_route else ""
+    return f"""server {{
+    listen 127.0.0.1:8080;
+    server_name {host};
+    client_max_body_size 64k;
+{release}    location / {{
+{proxy}
     }}
 }}
 """
@@ -92,30 +100,34 @@ def wait_for_origin(host, port=8080, timeout=15):
 
 
 def install(host):
-    SITE = Path("/etc/nginx/sites-available") / host
-    LINK = Path("/etc/nginx/sites-enabled") / host
+    SITE = NGINX / "sites-available" / host
+    LINK = NGINX / "sites-enabled" / host
     VHOST = vhost(host)
     old = CONFIG.read_text()
     new = with_route(old, host)
     oldmode = CONFIG.stat().st_mode & 0o777
-    if SITE.is_symlink() or (SITE.exists() and SITE.read_text() != VHOST):
+    if SITE.is_symlink() or (SITE.exists() and not SITE.is_file()):
+        raise SystemExit(f"Expected a regular vhost file at {SITE}.")
+    previous = SITE.read_bytes() if SITE.exists() else None
+    if previous not in (None, VHOST.encode(), vhost(host, release_route=False).encode()):
         raise SystemExit(f"Existing {SITE} differs. Review before continuing.")
+    site_mode = SITE.stat().st_mode & 0o777 if previous is not None else 0o644
     if os.path.lexists(LINK) and (not LINK.is_symlink() or LINK.resolve() != SITE):
         raise SystemExit(f"Existing {LINK} points elsewhere.")
 
     run("curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "http://127.0.0.1:4328/ready")
-    changed_site = not SITE.exists()
+    changed_site = previous != VHOST.encode()
     changed_link = not LINK.is_symlink()
-    tunnel_updated = nginx_reloaded = False
+    tunnel_updated = nginx_reload_attempted = False
     try:
         if changed_site:
-            replace(SITE, VHOST, 0o644)
+            replace(SITE, VHOST, site_mode)
         if changed_link:
             LINK.symlink_to(SITE)
         run("nginx", "-t")
         if changed_site or changed_link:
+            nginx_reload_attempted = True
             run("systemctl", "reload", "nginx")
-            nginx_reloaded = True
         wait_for_origin(host)
         if new != old:
             if CONFIG.read_text() != old:
@@ -131,9 +143,12 @@ def install(host):
             subprocess.run(["systemctl", "restart", "cloudflared"])
         if changed_link:
             LINK.unlink(missing_ok=True)
-        if changed_site:
-            SITE.unlink(missing_ok=True)
-        if nginx_reloaded:
+        if changed_site and SITE.is_file() and SITE.read_bytes() == VHOST.encode():
+            if previous is None:
+                SITE.unlink()
+            else:
+                replace(SITE, previous.decode(), site_mode)
+        if nginx_reload_attempted:
             subprocess.run(["systemctl", "reload", "nginx"])
         raise
     print(f"Routing ready for {host}. Add the DNS route to the matching tunnel.")

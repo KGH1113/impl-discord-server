@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { ChannelType, DiscordAPIError, PermissionFlagsBits, Routes, type APIMessage, type Client } from "discord.js";
-import type { Config } from "./config";
-import { HttpError } from "./queue";
+import type { Config } from "../../config/env";
+import { HttpError } from "../support/queue.service";
 
 export interface AnnouncementInput {
   request_id: string;

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Queue, PostNotSentError } from "../src/queue";
+import { Queue, PostNotSentError } from "../src/modules/support/queue.service";
 
 const paths: string[] = [];
 const open: Queue[] = [];

@@ -11,6 +11,10 @@ IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기
 
 ## HTTP 계약
 
+HTTP 조립은 `src/app.ts`, 실행·종료 처리는 `src/index.ts`, 환경 설정은 `src/config/env.ts`에 있다. 기능별 라우트와 서비스는 `src/modules`에, Discord Gateway 연동은 `src/integrations/discord`에 둔다.
+
+`GITHUB_RELEASE_SECRET`과 `DISCORD_RELEASE_WEBHOOK_URL`을 함께 설정하면 `POST /github/releases`가 활성화된다. 이 경로는 원문 요청 본문의 GitHub 서명을 별도로 검증한다. 나머지 비공개 경로에는 아래 Bearer 인증이 적용된다. GitHub 릴리즈 기록은 릴레이 DB와 같은 디렉터리의 `github-releases.sqlite`에 저장한다.
+
 인증은 `Authorization: Bearer <credential>`을 사용한다. 일반 작업자와 운영자 자격증명은 각각 별도로 생성한다. 운영자 자격증명은 운영자 전용 작업에서만 접근하도록 연결한다. API 서버는 이 자격증명의 소유를 운영자 권한으로 취급한다.
 
 | 요청 | 권한 | 입력과 결과 |
@@ -24,6 +28,14 @@ IMPL_ 커뮤니티에서 Arlo Bot에게 온 질문을 Pickle 작업으로 넘기
 | `POST /announce` | 운영자 | `{"request_id":"<고유 키 8~64자>","text":"공지","role_id":"<선택한 역할 ID>"}`. 지정된 공지 채널에만 게시하며 구독 역할 하나를 선택할 수 있다. 키로는 영문·숫자·하이픈·밑줄을 쓴다. |
 
 일반 답변은 역할이나 `@everyone`을 호출할 수 없다. 공지용 역할 ID는 서버 설정의 허용 목록에서 검사한다. 답변 생성에 사용하는 GitHub 자격증명과 Pickle의 개인 대화는 중계 서버에서 관리하지 않는다. 공개 답변 작업에는 공개 저장소만 읽을 수 있는 별도 실행 환경을 사용한다.
+
+### GitHub 릴리즈 알림
+
+공개 저장소의 GitHub **Settings → Webhooks**에서 `https://discord.impl1113.dev/github/releases`를 사용한다. 콘텐츠 형식은 `application/json`, 이벤트는 **Releases**, 서명 키는 홈서버의 `GITHUB_RELEASE_SECRET`과 동일하게 설정하고 TLS 검증을 켠다. 저장소 이름과 숫자 ID를 함께 확인한 뒤 정식 릴리즈를 `📦ㅣreleases`에 게시한다. 대상은 TUFReplay, Element, EnhancedCountdown, TUFHelperLite, TUFExtension이며 각 공지는 해당 제품 역할 하나를 호출한다.
+
+GitHub의 **Recent Deliveries**에서 `ping`의 HTTP 200은 요청 서명, 저장소 식별, SQLite 접근, Discord 목적지 채널 확인을 뜻한다. 새 릴리즈의 HTTP 202는 요청 접수이며, 실제 게시 결과는 `github-releases.sqlite`의 `github_releases`에 기록된다. `sent` 행의 `message_id`로 Discord 게시물을 확인할 수 있다. 전환 전에 이미 배포한 버전은 이력이므로 메시지 ID가 비어 있을 수 있다.
+
+동일한 저장소와 릴리즈 ID는 한 번만 게시한다. Discord가 속도 제한을 반환하면 서버가 지정된 시간 뒤에 재시도한다. 전송 중 연결이 끊어져 결과를 알 수 없으면 `unconfirmed`로 남긴다. 이 경우 실제 릴리즈 채널을 먼저 확인한다. GitHub에서 수신 자체가 실패한 이벤트는 원인을 해결한 다음 **Recent Deliveries → Redeliver**로 다시 보낼 수 있다.
 
 ### 재시도와 검색 범위
 

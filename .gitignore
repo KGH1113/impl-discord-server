@@ -1,7 +1,7 @@
 /node_modules/
 /.codex/
 /.DS_Store
-/deploy/__pycache__/
+__pycache__/
 *.env
 *.pem
 *.key

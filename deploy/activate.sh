@@ -99,11 +99,12 @@ if systemctl --user cat "$unit" >/dev/null 2>&1; then
 fi
 trap rollback EXIT
 trap 'exit 1' HUP INT TERM
-if [[ -f "$data/relay.sqlite" ]]; then
-  backup=$(mktemp "$base/backups/relay-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX.sqlite")
-  sqlite3 "$data/relay.sqlite" ".backup '$backup'"
+for database in relay github-releases; do
+  [[ -f "$data/$database.sqlite" ]] || continue
+  backup=$(mktemp "$base/backups/$database-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX.sqlite")
+  sqlite3 "$data/$database.sqlite" ".backup '$backup'"
   [[ "$(sqlite3 "$backup" 'PRAGMA quick_check')" == "ok" ]]
-fi
+done
 select_release "$release"
 install -m 644 "deploy/$unit" "$unitdir/$unit"
 systemctl --user daemon-reload

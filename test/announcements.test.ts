@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChannelType, type Client } from "discord.js";
-import { createAnnouncements } from "../src/announcements";
-import { loadConfig } from "../src/config";
+import { createAnnouncements } from "../src/modules/announcements/announcements.service";
+import { loadConfig } from "../src/config/env";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
